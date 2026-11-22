@@ -4,37 +4,45 @@ setlocal
 title Discord Multi Launcher
 set "MDL_SELF=%~f0"
 set "MDL_ARGS=%*"
-"%SystemRoot%\System32\WindowsPowerShell\v1.0\powershell.exe" -NoLogo -NoProfile -ExecutionPolicy Bypass -Command "& ([ScriptBlock]::Create([IO.File]::ReadAllText($env:MDL_SELF, [Text.Encoding]::UTF8)))"
+"%SystemRoot%\System32\WindowsPowerShell\v1.0\powershell.exe" -NoLogo -NoProfile -Command "& ([ScriptBlock]::Create([IO.File]::ReadAllText($env:MDL_SELF, [Text.Encoding]::UTF8)))"
 if errorlevel 1 pause
 exit /b
 #>
 # =====================================================================
-#  Discord Multi Launcher v1.0   made by 히나냥
+#  Discord Multi Launcher v1.1   made by 히나냥
 #
 #  - 프로필 = 프로필 폴더 안의 폴더 하나. 개수 제한 없음.
 #  - 프로필마다 로그인과 디코 설정이 따로 저장돼요. 웹 디코 로그인은 필요 없어요.
+#  - 디스코드 파일은 고치지 않고, 로그인 정보는 읽지도 보내지도 않아요. 인터넷에도 연결하지 않아요.
+#  - 화면 공유 안정성:
+#      안정 모드 = 창이 최소화되거나 가려져도 디코가 스스로 느려지지 않게 하는 크로미움 옵션을 붙여 켜요.
+#      여러 개를 켤 때는 앞의 디코가 업데이트 확인까지 다 뜬 뒤에 다음 걸 켜요. (같은 설치 폴더를 같이 써서)
+#      디스코드가 업데이트됐는데 옛 버전으로 켜져 있는 디코는 목록에 [옛 버전]으로 보여 줘요.
 #  - 메뉴 없이 바로 켜기 (메뉴의 S 로 바탕화면 바로 가기를 자동으로 만들 수 있어요)
 #      "...\Discord_Multi_Launcher.bat" stream sub1    프로필 이름 (여러 개 가능)
-#      "...\Discord_Multi_Launcher.bat" --group        일괄 켜기
+#      "...\Discord_Multi_Launcher.bat" --group        즐겨찾기 전부 켜기
 #      "...\Discord_Multi_Launcher.bat" 0              기본 디스코드
-#  - 고칠 때는 UTF-8(BOM 없음)로 저장하고, 맨 위 batch 부분은 그대로 두세요.
+#  - 고칠 때는 UTF-8(BOM 없음) + CRLF 줄바꿈으로 저장하고, 맨 위 batch 부분은 그대로 두세요.
 # =====================================================================
 
 # ------------------------------- 설정 --------------------------------
-$DiscordDir   = Join-Path $env:LOCALAPPDATA 'Discord'   # 디스코드 설치 폴더
-$ProfileRoot  = Join-Path $DiscordDir 'Profiles'        # 프로필 폴더 (다른 곳에 두려면 예: 'C:\DiscordProfiles')
+$DiscordDir   = Join-Path $env:LOCALAPPDATA 'Discord'           # 디스코드 설치 폴더
+$ProfileRoot  = Join-Path $DiscordDir 'Profiles'                # 프로필 폴더 (다른 곳에 두려면 예: 'D:\DiscordProfiles')
 $CloseSeconds = 3     # 다 켜진 뒤 창이 닫히기까지 기다리는 시간(초)
 $WaitSeconds  = 25    # 디코가 떴는지 확인하며 기다리는 최대 시간(초)
+$StableMode   = $true # 화면 공유 안정 모드 ($false = 끄기). 메모리와 CPU를 조금 더 쓰는 대신 가려진 창도 느려지지 않아요
+$ReadySeconds = 60    # 여러 개를 켤 때, 앞의 디코가 다 뜨기(업데이트 확인 포함)를 기다리는 최대 시간(초)
+$LaunchGap    = 3     # 앞의 디코가 다 뜬 뒤, 다음 디코를 켜기 전에 쉬는 시간(초)
 # ---------------------------------------------------------------------
 
 $ErrorActionPreference = 'Stop'
 $AppName     = 'Discord Multi Launcher'
-$Version     = 'v1.0'
+$Version     = 'v1.1'
 $Author      = '히나냥'
 $ExeName     = 'Discord.exe'
 $UpdateExe   = Join-Path $DiscordDir 'Update.exe'
 $MainDataDir = Join-Path $env:APPDATA 'discord'
-$InfoName    = 'launcher-info.json'                    # 프로필마다 메모와 일괄 켜기 설정을 저장하는 파일
+$InfoName    = 'launcher-info.json'                    # 프로필마다 메모와 즐겨찾기 설정을 저장하는 파일
 $MainInfo    = Join-Path $ProfileRoot 'launcher-main.json'
 $MainKey     = '*main*'
 $NameRule    = '^[A-Za-z][A-Za-z0-9_-]{0,31}$'
@@ -43,8 +51,20 @@ $Inv         = [Globalization.CultureInfo]::InvariantCulture
 $SelfPath    = [string]$env:MDL_SELF
 $RootFull    = ''
 $MainFull    = ''
-$State       = @{ Notice = (New-Object 'System.Collections.Generic.List[object]'); Lock = $null; ShowOld = $false; Sizes = @{} }
+$State       = @{ Notice = (New-Object 'System.Collections.Generic.List[object]'); Lock = $null; ShowOld = $false; Sizes = @{}; SizesDirty = $false; InTemp = $false
+                  Run = @{ Stale = @{}; Plain = @{} } }
+# 안정 모드 옵션 (크로미움 기본 기능을 끄는 것뿐이라 디스코드 파일은 건드리지 않아요)
+#  --disable-renderer-backgrounding          창이 뒤로 가도 화면 처리 우선순위를 낮추지 않기
+#  --disable-backgrounding-occluded-windows  다른 창에 완전히 가려져도 '안 보이는 창'으로 취급하지 않기
+#  --disable-background-timer-throttling     뒤에 있는 창의 타이머를 늦추지 않기 (통화/방송 신호 유지)
+# --disable-features 는 일부러 안 써요. 디스코드가 스스로 같은 옵션을 쓰는데, 크로미움은 둘 중 하나만 남겨서
+# 디스코드 쪽 설정을 덮어쓰거나 이쪽 설정이 무시될 수 있어요. 위의 세 가지로 가려진 창 문제는 충분히 막혀요.
+$StableFlags = '--disable-renderer-backgrounding --disable-backgrounding-occluded-windows --disable-background-timer-throttling'
+$StableMark  = '--disable-renderer-backgrounding'      # 켜져 있는 디코에 안정 모드가 붙었는지 확인할 때 보는 옵션
 $OldRule     = '^prof_\d{8}_\d{6}$'                    # 예전 실행기가 실행할 때마다 만든 폴더 이름
+$LinkPrefix  = '디코 - '                               # 바탕화면 바로 가기 이름 앞부분
+# 지워도 되는 캐시 폴더 (로그인과 설정은 여기에 없어요. 디코가 다음에 켤 때 다시 만들어요)
+$CacheNames  = @('Cache', 'Code Cache', 'GPUCache', 'DawnCache', 'DawnGraphiteCache', 'DawnWebGPUCache')
 # 한글 자판 상태로 누른 글자를 영문 키로 바꾸기 (두벌식)
 $JamoFrom    = 'ㅂㅃㅈㅉㄷㄸㄱㄲㅅㅆㅛㅕㅑㅐㅒㅔㅖㅁㄴㅇㄹㅎㅗㅓㅏㅣㅋㅌㅊㅍㅠㅜㅡ'
 $JamoTo      = 'qqwweerrttyuiooppasdfghjklzxcvbnm'
@@ -58,6 +78,15 @@ function Out-Text([string]$Text, [string]$Color = '') {
 
 function Out-Line([string]$Text = '', [string]$Color = '') {
     if ($Color) { Write-Host $Text -ForegroundColor $Color } else { Write-Host $Text }
+}
+
+# {중괄호} 안의 글자만 강조색으로 찍어요. 예: '{N} 을 입력해요' -> N 만 노란색
+function Out-Rich([string]$Text, [string]$Color = 'Gray', [string]$KeyColor = 'Yellow') {
+    foreach ($part in [regex]::Split($Text, '(\{[^}]*\})')) {
+        if ($part -match '^\{(.*)\}$') { Out-Text $Matches[1] $KeyColor }
+        elseif ($part) { Out-Text $part $Color }
+    }
+    Out-Line ''
 }
 
 function Add-Notice([string]$Text, [string]$Color = 'Gray') {
@@ -124,14 +153,8 @@ function Format-Size([double]$Bytes) {
     return ('{0:0} KB' -f ($Bytes / 1KB))
 }
 
-function Write-Keys([string]$Head, $Pairs) {
-    Out-Text $Head 'DarkGray'
-    for ($i = 0; $i -lt $Pairs.Count; $i += 2) {
-        Out-Text $Pairs[$i] 'Yellow'
-        Out-Text (' ' + $Pairs[$i + 1]) 'Gray'
-        if ($i + 2 -lt $Pairs.Count) { Out-Text '   ' }
-    }
-    Out-Line ''
+function Get-FullPath([string]$Path) {
+    try { return [IO.Path]::GetFullPath($Path).TrimEnd('\', '/') } catch { return $Path }
 }
 
 
@@ -149,6 +172,7 @@ function Test-Yes([string]$Text) {
 }
 
 function Confirm-Ask([string]$Prompt, [bool]$Default) {
+    Clear-Keys
     $a = Read-Input $Prompt
     if ($null -eq $a -or $a.Trim() -eq '') { return $Default }
     return (Test-Yes $a)
@@ -235,6 +259,7 @@ function Read-Info([string]$Path) {
     return $info
 }
 
+# 파일 이름의 group 은 v1.0 호환을 위해 그대로 써요 (화면에서는 '즐겨찾기')
 function Save-Info($P, [string]$Memo, [bool]$Group) {
     $path = Get-InfoPath $P
     [void][IO.Directory]::CreateDirectory([IO.Path]::GetDirectoryName($path))
@@ -280,7 +305,7 @@ function Get-Profiles {
     }
     if (-not (Test-Path -LiteralPath $ProfileRoot)) { return }
     # 이름순, 예전 prof_ 폴더는 맨 뒤
-    # 목록에 넣었는지 따로 정한 적이 없으면: 직접 만든 프로필과 기본 디스코드는 목록에 있음, prof_ 폴더는 없음
+    # 즐겨찾기에 넣었는지 따로 정한 적이 없으면: 직접 만든 프로필과 기본 디스코드는 즐겨찾기에 있음, prof_ 폴더는 없음
     $items = foreach ($d in @(Get-ChildItem -LiteralPath $ProfileRoot -Directory -ErrorAction SilentlyContinue)) {
         $data = Join-Path $d.FullName 'discord'
         $info = Read-Info (Join-Path $d.FullName $InfoName)
@@ -308,21 +333,22 @@ function Test-OldProfile($P) {
     return (-not $P.IsMain -and $P.Name -match $OldRule)
 }
 
-# 화면에 보이는 목록: 처음엔 0번 기본 디스코드 + 일괄 관리 목록, L 을 누르면 전체
+# 화면에 보이는 목록: 처음엔 0번 기본 디스코드 + 즐겨찾기, L 을 누르면 전체
 function Get-ViewList($All) {
     if ($State.ShowOld) { return @($All) }
     return @($All | Where-Object { $_.IsMain -or $_.Group })
 }
 
-# 일괄 켜기(A) 대상 = 일괄 관리 목록에 있는 것
+# 한 번에 켜기(A) 대상 = 즐겨찾기에 있는 것
 function Get-GroupTargets($Profiles) {
     return @($Profiles | Where-Object { $_.Group })
 }
 
-# 'A -2', 'A -2,3', 'A -2 -3' 의 빼는 번호. 잘못되면 $null
+# 'A -2', 'A -2,3', 'A -2 -3', 'A -1-3' 의 빼는 번호. 잘못되면 $null
+# 번호 앞의 '-' 만 지우고, 1-3 같은 범위의 '-' 는 그대로 둬요
 function Get-ExcludeIndexes([string]$Text, [int]$Max) {
     if ($Text -notmatch '^-') { return $null }
-    return (ConvertTo-Indexes ($Text -replace '-(\d)', ' $1') $Max)
+    return (ConvertTo-Indexes ($Text -replace '(^|[,\s])-', '$1') $Max)
 }
 
 function Get-AppDirs {
@@ -428,6 +454,30 @@ function Test-Running($P, $Map) {
     return (Test-DataLocked $P)
 }
 
+# 켜져 있는 디코 상태 살피기
+#  Stale = 디스코드가 업데이트돼서 더 새 app-* 폴더가 있는데, 옛 폴더의 Discord.exe 로 돌고 있는 것
+#          (모듈 폴더가 버전마다 따로라서, 버전이 섞이면 화면 공유/음성이 불안정해질 수 있어요)
+#  Plain = 안정 모드 옵션 없이 켜진 것 (윈도우 시작 때 자동 실행된 기본 디스코드, 예전 실행기로 켠 것 등)
+function Get-RunInfo($Procs, $Map) {
+    $info = @{ Stale = @{}; Plain = @{} }
+    if ($null -eq $Procs -or $null -eq $Map) { return $info }
+    $latest = @(Get-AppDirs) | Select-Object -First 1
+    $latestDir = ''
+    if ($null -ne $latest) { $latestDir = Get-FullPath $latest.FullName }
+    $byId = @{}
+    foreach ($pr in $Procs) { $byId[[int]$pr.ProcessId] = $pr }
+    foreach ($k in @($Map.Keys)) {
+        foreach ($id in $Map[$k]) {
+            $pr = $byId[[int]$id]
+            if ($null -eq $pr) { continue }
+            $exe = [string]$pr.ExecutablePath
+            if ($latestDir -and $exe -and ((Get-FullPath ([IO.Path]::GetDirectoryName($exe))) -ine $latestDir)) { $info.Stale[$k] = $true }
+            if ($StableMode -and ([string]$pr.CommandLine).IndexOf($StableMark, [StringComparison]::OrdinalIgnoreCase) -lt 0) { $info.Plain[$k] = $true }
+        }
+    }
+    return $info
+}
+
 
 # ============================== 켜기 =================================
 
@@ -459,6 +509,7 @@ function Start-DiscordProcess($P) {
         $inner = '--multi-instance'
         if ($P.Name -match $MarkerRule) { $inner = $inner + ' --mdl-profile=' + $P.Name }
     }
+    if ($StableMode) { $inner = ($inner + ' ' + $StableFlags).Trim() }
     try {
         if (Test-Path -LiteralPath $UpdateExe) {
             $argLine = '--processStart ' + $ExeName
@@ -488,30 +539,84 @@ function Wait-ForStart($P, [int]$Seconds) {
     return $false
 }
 
+# 디스코드 본체 업데이트(Update.exe)가 돌고 있으면 끝날 때까지 기다려요. 업데이트 도중에 켜면 꼬일 수 있어요
+function Get-UpdaterCount {
+    try {
+        return @(Get-Process -Name 'Update' -ErrorAction SilentlyContinue | Where-Object {
+            $path = $null
+            try { $path = $_.Path } catch { }
+            $path -and ($path -ieq $UpdateExe)
+        }).Count
+    } catch { return 0 }
+}
+
+function Wait-UpdaterIdle([int]$Seconds = 90) {
+    if ((Get-UpdaterCount) -eq 0) { return }
+    Out-Text '    디스코드 업데이트가 끝나기를 기다리는 중' 'DarkGray'
+    $deadline = (Get-Date).AddSeconds($Seconds)
+    while ((Get-Date) -lt $deadline) {
+        Start-Sleep -Seconds 1
+        Out-Text '.' 'DarkGray'
+        if ((Get-UpdaterCount) -eq 0) { Out-Line ' 끝났어요.' 'DarkGray'; return }
+    }
+    Out-Line ' 너무 오래 걸려서 그냥 켤게요.' 'DarkGray'
+}
+
+# 앞의 디코가 '다 떴는지' 확인: 업데이트 확인 창이 끝나고 본 화면이 열리면 로컬 저장소(Local Storage)를 잠가요.
+# 트레이로 바로 숨는 설정이어도 잠그기 때문에 창 제목보다 확실해요. 아무 키나 누르면 기다리지 않아요
+function Wait-ForReady($P, [int]$Seconds) {
+    Out-Text '    다 뜰 때까지 기다리는 중 (업데이트 확인 포함, 아무 키 = 건너뛰기)' 'DarkGray'
+    Clear-Keys
+    $deadline = (Get-Date).AddSeconds($Seconds)
+    $tick = 0
+    $miss = 0
+    while ((Get-Date) -lt $deadline) {
+        if (Test-DataLocked $P) { Out-Line ' 다 떴어요.' 'DarkGray'; return $true }
+        if (Test-Key) { Clear-Keys; Out-Line ' 건너뛰었어요.' 'DarkGray'; return $false }
+        Start-Sleep -Milliseconds 250
+        $tick++
+        if ($tick % 4 -eq 0) { Out-Text '.' 'DarkGray' }
+        if ($tick % 8 -eq 0) {
+            if ((Get-UpdaterCount) -eq 0) {
+                $m = Get-RunningMap
+                if ($null -ne $m -and -not $m.ContainsKey($P.Key)) {
+                    $miss++
+                    if ($miss -ge 3) { Out-Line ' 디코가 닫힌 것 같아서 다음으로 넘어가요.' 'Yellow'; return $false }
+                } else { $miss = 0 }
+            } else { $miss = 0 }
+        }
+    }
+    Out-Line (' ' + $Seconds + '초가 지나서 다음 걸 켤게요.') 'DarkGray'
+    return $false
+}
+
 function Invoke-Launch($Targets) {
     $result = @{ Launched = 0; Skipped = 0; Failed = 0 }
+    $list = @($Targets)
     Enter-LaunchLock
     try {
-        $count = 0
-        foreach ($p in $Targets) {
+        for ($n = 0; $n -lt $list.Count; $n++) {
+            $p = $list[$n]
             Out-Line ''
             $label = Get-Label $p
-            if (Test-Running $p (Get-RunningMap)) {
+            $map = Get-RunningMap
+            if (Test-Running $p $map) {
                 $result.Skipped++
                 Out-Text '  - ' 'DarkGray'
                 Out-Text $label 'White'
-                Out-Line '  이미 켜져 있어서 건너뛰어요. (작업 표시줄 오른쪽 트레이 확인)' 'DarkGray'
+                Out-Line '  이미 켜져 있어서 건너뛰어요. (작업 표시줄 오른쪽 아래 트레이 확인)' 'DarkGray'
                 continue
             }
-            if ($count -gt 0) { Start-Sleep -Milliseconds 1000 }
-            $count++
+            # 이 뒤에 새로 켤 디코가 남아 있는지 (남아 있으면 이번 디코가 다 뜰 때까지 기다렸다가 켜요)
+            $more = $false
+            for ($j = $n + 1; $j -lt $list.Count; $j++) { if (-not (Test-Running $list[$j] $map)) { $more = $true; break } }
             Out-Text '  > ' 'Cyan'
             Out-Text $label 'White'
             Out-Line ' 켜는 중...'
-            if (-not $p.IsMain) {
-                Out-Line ('    경로: ' + $p.Dir) 'DarkGray'
-                if (-not $p.HasData) { Out-Line '    처음 켜는 프로필이에요. 쓸 계정으로 한 번만 로그인하면 다음부터 자동 로그인돼요.' 'Yellow' }
+            if (-not $p.IsMain -and -not $p.HasData) {
+                Out-Line '    처음 켜는 프로필이에요. 쓸 계정으로 한 번만 로그인하면 다음부터 자동 로그인돼요.' 'Yellow'
             }
+            Wait-UpdaterIdle
             try {
                 Start-DiscordProcess $p
             } catch {
@@ -522,6 +627,10 @@ function Invoke-Launch($Targets) {
             if (Wait-ForStart $p $WaitSeconds) {
                 $result.Launched++
                 Out-Line '    켜졌어요.' 'Green'
+                if ($more) {
+                    [void](Wait-ForReady $p $ReadySeconds)
+                    Start-Sleep -Seconds ([Math]::Max(1, $LaunchGap))
+                }
             } else {
                 $result.Failed++
                 Out-Line ('    ' + $WaitSeconds + '초 동안 디코가 뜨는 걸 확인하지 못했어요. 늦게 뜰 수도 있으니 조금 기다려 보세요.') 'Yellow'
@@ -604,14 +713,27 @@ function Invoke-Stop($Targets, [bool]$NoConfirm = $false) {
     Out-Line '  강제로 종료해요. 방금 바꾼 디코 설정은 저장되지 않을 수도 있어요.' 'DarkGray'
     if (-not $NoConfirm) {
         if (@($todo | Where-Object { $_.IsMain }).Count -gt 0) {
-            Out-Line '  기본 디스코드(본계)도 같이 꺼져요.' 'Yellow'
+            Out-Line '  기본 디스코드(본계정)도 같이 꺼져요.' 'Yellow'
             if (-not (Confirm-Ask '  끌까요? (y/N)' $false)) { return }
         } elseif (-not (Confirm-Ask '  끌까요? (Y/n)' $true)) { return }
     }
     foreach ($p in $todo) {
         $ids = $map[$p.Key]
         if ($ids.Count -eq 0) {
-            Add-Notice ((Get-Label $p) + ': 프로세스를 찾지 못했어요. 트레이 아이콘을 우클릭해서 종료해 주세요.') 'Yellow'
+            # 본체는 이미 죽고 하위 프로세스(좀비)만 남아 파일을 잠그고 있는 경우 정리
+            $orphans = @($procs | Where-Object {
+                $c = [string]$_.CommandLine
+                if ($c -match '\s--user-data-dir=(?:"([^"]+)"|(\S+))') {
+                    $d = $Matches[1]
+                    if (-not $d) { $d = $Matches[2] }
+                    (Resolve-DataKey $d) -eq $p.Key
+                }
+            })
+            if ($orphans.Count -eq 0) {
+                Add-Notice ((Get-Label $p) + ': 프로세스를 찾지 못했어요. 트레이 아이콘을 우클릭해서 종료해 주세요.') 'Yellow'
+                continue
+            }
+            foreach ($o in $orphans) { Stop-Process -Id ([int]$o.ProcessId) -Force -ErrorAction SilentlyContinue }
             continue
         }
         foreach ($id in $ids) { Stop-DiscordTree $id $procs }
@@ -624,7 +746,7 @@ function Invoke-Stop($Targets, [bool]$NoConfirm = $false) {
         $leftKeys = @($todo | Where-Object { $null -ne $now -and $now.ContainsKey($_.Key) } | ForEach-Object { $_.Key })
     } while ($leftKeys.Count -gt 0 -and (Get-Date) -lt $deadline)
     foreach ($p in $todo) {
-        if ($leftKeys -contains $p.Key) { Add-Notice ((Get-Label $p) + ': 아직 안 꺼졌어요. 잠시 뒤 Enter로 새로고침해 보세요.') 'Yellow' }
+        if ($leftKeys -contains $p.Key) { Add-Notice ((Get-Label $p) + ': 아직 안 꺼졌어요. 잠시 뒤 Enter로 새로 고침해 보세요.') 'Yellow' }
         else { Add-Notice ((Get-Label $p) + ': 껐어요.') 'Green' }
     }
 }
@@ -650,7 +772,7 @@ function Test-NewName([string]$Name) {
 function New-ProfileInteractive {
     Out-Line ''
     Out-Line '  [새 프로필 만들기]' 'Cyan'
-    Out-Line '  이름은 영문으로 시작하고 영문/숫자/-/_ 만 써요. 예) stream, game_alt' 'DarkGray'
+    Out-Line '  이름은 영문으로 시작하고 영문/숫자/-/_ 만 써요. 예) sub1, stream, game_alt' 'DarkGray'
     Out-Line '  계정 이름 같은 한글 설명은 다음에 나오는 메모에 쓰면 돼요.' 'DarkGray'
     $suggest = Get-SuggestedName
     while ($true) {
@@ -668,12 +790,13 @@ function New-ProfileInteractive {
     [void][IO.Directory]::CreateDirectory($dir)
     $memo = Get-CleanMemo $memo
     if ($memo) { Save-Info ([pscustomobject]@{ IsMain = $false; Dir = $dir }) $memo $true }
-    Out-Line ('  만들었어요: ' + $dir) 'Green'
+    Out-Line ('  [' + $name + '] 프로필을 만들고 즐겨찾기에 넣었어요.') 'Green'
+    Out-Line '  켜지면 이 프로필에서 쓸 계정으로 로그인하세요. 처음 한 번만 하면 돼요.' 'DarkGray'
     if (Confirm-Ask '  지금 바로 켤까요? (Y/n)' $true) {
         $target = @(Get-Profiles) | Where-Object { $_.Key -eq $name.ToLowerInvariant() } | Select-Object -First 1
         if ($null -ne $target) { Invoke-LaunchAndFinish @($target) }
     } else {
-        Add-Notice ('[' + $name + '] 프로필을 만들었어요. 번호를 눌러 켜면 돼요.') 'Green'
+        Add-Notice ('[' + $name + '] 프로필을 만들었어요. 번호를 입력하면 켜져요.') 'Green'
     }
 }
 
@@ -697,9 +820,9 @@ function Switch-Group($Targets, $Profiles) {
     foreach ($p in $Targets) {
         $new = -not $p.Group
         Save-Info $p $p.Memo $new
-        if ($new) { Add-Notice ('일괄 관리 목록에 넣었어요: ' + (Get-Label $p) + '  (이제 A 로 같이 켜져요)') 'Green' }
-        elseif ($p.IsMain) { Add-Notice ('일괄 관리 목록에서 뺐어요: ' + (Get-Label $p)) 'DarkGray' }
-        else { Add-Notice ('일괄 관리 목록에서 뺐어요: ' + (Get-Label $p) + '  (L 전체 목록에서 다시 넣을 수 있어요)') 'DarkGray' }
+        if ($new) { Add-Notice ('즐겨찾기에 넣었어요: ' + (Get-Label $p) + '  (이제 A 로 같이 켜져요)') 'Green' }
+        elseif ($p.IsMain) { Add-Notice ('즐겨찾기에서 뺐어요: ' + (Get-Label $p) + '  (A 로 켤 때 빠져요)') 'DarkGray' }
+        else { Add-Notice ('즐겨찾기에서 뺐어요: ' + (Get-Label $p) + '  (L 전체 목록에서 다시 넣을 수 있어요)') 'DarkGray' }
     }
 }
 
@@ -707,10 +830,28 @@ function Open-Folder([string]$Path) {
     Invoke-Item -LiteralPath $Path
 }
 
-function New-LauncherShortcut([string]$FileName, [string]$Arguments, [string]$Description) {
+function Get-ShortcutPath([string]$Name) {
+    return (Join-Path ([Environment]::GetFolderPath('Desktop')) ($LinkPrefix + $Name + '.lnk'))
+}
+
+# 윈도우 시작 때 즐겨찾기 켜기: 시작 프로그램 폴더의 바로 가기
+function Get-BootLinkPath {
+    return (Join-Path ([Environment]::GetFolderPath('Startup')) ($LinkPrefix + '부팅 때 켜기.lnk'))
+}
+
+# 디스코드 자체의 '윈도우 시작 시 실행'이 켜져 있는지 (켜져 있으면 기본 디스코드가 안정 모드 없이 먼저 떠요)
+function Test-DiscordAutoStart {
+    try {
+        $v = Get-ItemProperty -LiteralPath 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Run' -Name 'Discord' -ErrorAction Stop
+        return [bool]$v.Discord
+    } catch { return $false }
+}
+
+function New-LauncherShortcut([string]$FileName, [string]$Arguments, [string]$Description, [string]$Folder = '', [bool]$Minimized = $false) {
     if (-not $SelfPath -or -not (Test-Path -LiteralPath $SelfPath)) { throw '실행기 파일 위치를 알 수 없어서 바로 가기를 만들 수 없어요.' }
-    $desktop = [Environment]::GetFolderPath('Desktop')
-    $path = Join-Path $desktop ($FileName + '.lnk')
+    if ($State.InTemp) { throw '압축 파일 안에서 실행 중이라 바로 가기를 만들 수 없어요. 압축을 푼 다음 실행해 주세요.' }
+    if (-not $Folder) { $Folder = [Environment]::GetFolderPath('Desktop') }
+    $path = Join-Path $Folder ($FileName + '.lnk')
     $existed = Test-Path -LiteralPath $path
     $cmdExe = $env:ComSpec
     if (-not $cmdExe) { $cmdExe = Join-Path $env:SystemRoot 'System32\cmd.exe' }
@@ -725,24 +866,77 @@ function New-LauncherShortcut([string]$FileName, [string]$Arguments, [string]$De
         if (Test-Path -LiteralPath $ico) { $lnk.IconLocation = $ico + ',0' }
         elseif (Test-Path -LiteralPath $UpdateExe) { $lnk.IconLocation = $UpdateExe + ',0' }
         $lnk.Description = $Description
+        if ($Minimized) { $lnk.WindowStyle = 7 }   # 7 = 최소화된 창으로 실행 (작업 표시줄에만 보여요)
         $lnk.Save()
     } finally {
         [void][Runtime.InteropServices.Marshal]::ReleaseComObject($shell)
     }
     if ($existed) { return ('바로 가기를 새로 고쳤어요: ' + $path) }
-    return ('바탕화면에 바로 가기를 만들었어요: ' + $path)
+    return ('바로 가기를 만들었어요: ' + $path)
+}
+
+# S B: 부팅 때 켜기 바로 가기를 넣거나 빼요 (토글)
+function Switch-BootLaunch {
+    $path = Get-BootLinkPath
+    if (Test-Path -LiteralPath $path) {
+        Remove-Item -LiteralPath $path -Force
+        Add-Notice '부팅 때 켜기를 껐어요. (시작 프로그램 폴더에서 바로 가기를 지웠어요)' 'DarkGray'
+        return
+    }
+    [void](New-LauncherShortcut ($LinkPrefix + '부팅 때 켜기') '--group --boot' '멀티 디코 실행기: 윈도우 시작 때 즐겨찾기 켜기' ([Environment]::GetFolderPath('Startup')) $true)
+    Add-Notice '부팅 때 켜기를 켰어요. 윈도우가 시작되면 즐겨찾기 디코가 안정 모드로 차례차례 켜져요.' 'Green'
+    if (Test-DiscordAutoStart) {
+        Add-Notice '디스코드 자체 자동 시작도 켜져 있어요. 기본 디스코드가 안정 모드 없이 먼저 뜰 수 있으니' 'Yellow'
+        Add-Notice '  기본 디스코드 설정 > Windows 설정 > "Discord 열기"를 꺼 주세요.' 'Yellow'
+    }
 }
 
 function New-ProfileShortcut($P) {
     if ($P.IsMain) {
-        $file = '디코 - 기본 디스코드'
+        $file = $LinkPrefix + '기본 디스코드'
         $arg = '0'
     } else {
-        $file = '디코 - ' + $P.Name
+        $file = $LinkPrefix + $P.Name
         $arg = $P.Name
         if ($arg -match '\s') { $arg = '"' + $arg + '"' }
     }
     Add-Notice (New-LauncherShortcut $file $arg ('멀티 디코 실행기: ' + (Get-Label $P))) 'Green'
+}
+
+function Rename-ProfileInteractive($P) {
+    if ($P.IsMain) { Add-Notice '기본 디스코드는 이름을 바꿀 수 없어요. 구분이 필요하면 M 0 으로 메모를 쓰세요.' 'Yellow'; return }
+    if (Test-Running $P (Get-RunningMap)) { Add-Notice ($P.Name + ': 켜져 있어서 이름을 못 바꿔요. X 로 먼저 끄세요.') 'Yellow'; return }
+    Out-Line ''
+    Out-Line ('  [' + $P.Name + '] 이름 바꾸기') 'Cyan'
+    Out-Line '  이름은 영문으로 시작하고 영문/숫자/-/_ 만 써요. 한글 설명은 M 메모에 쓰세요.' 'DarkGray'
+    while ($true) {
+        $name = Read-Input '  새 이름 (그냥 Enter = 취소)'
+        if ($null -eq $name) { return }
+        $name = $name.Trim()
+        if ($name -eq '') { return }
+        $err = Test-NewName $name
+        if (-not $err) { break }
+        Out-Line ('  ' + $err) 'Yellow'
+    }
+    try {
+        [IO.Directory]::Move($P.Dir, (Join-Path $ProfileRoot $name))
+    } catch {
+        Add-Notice ($P.Name + ': 이름을 못 바꿨어요. 디코가 켜져 있거나 폴더가 열려 있는지 확인해 주세요.') 'Yellow'
+        return
+    }
+    [void]$State.Sizes.Remove($P.Dir.ToLowerInvariant())
+    $State.SizesDirty = $true
+    Add-Notice ('이름을 바꿨어요: ' + $P.Name + ' -> ' + $name) 'Green'
+    # 예전 이름으로 만든 바로 가기가 있으면 새 이름으로 다시 만들어요
+    $oldLink = Get-ShortcutPath $P.Name
+    if (Test-Path -LiteralPath $oldLink) {
+        try {
+            Remove-Item -LiteralPath $oldLink -Force
+            New-ProfileShortcut ([pscustomobject]@{ IsMain = $false; Name = $name })
+        } catch {
+            Add-Notice '바탕화면 바로 가기는 S 번호 로 다시 만들어 주세요.' 'Yellow'
+        }
+    }
 }
 
 function Get-FolderSize([string]$Path) {
@@ -761,10 +955,11 @@ function Get-FolderSize([string]$Path) {
 }
 
 # 목록의 용량 칸: 한 번 계산한 값은 그 프로필이 다시 쓰이기 전까지 (켜져 있으면 1분) 다시 쓰지 않아요
+# 계산한 값은 프로필 폴더의 launcher-sizes.json 에 남겨서, 실행기를 다시 켤 때도 꺼져 있던 프로필은 바로 보여 줘요
 function Get-CachedSize($P) {
     $key = $P.Dir.ToLowerInvariant()
     $now = Get-Date
-    $stamp = 0
+    $stamp = [long]0
     if ($null -ne $P.LastUsed) { $stamp = $P.LastUsed.Ticks }
     if ($State.Sizes.ContainsKey($key)) {
         $e = $State.Sizes[$key]
@@ -772,7 +967,139 @@ function Get-CachedSize($P) {
     }
     $size = Get-FolderSize $P.Dir
     $State.Sizes[$key] = @{ Size = $size; Time = $now; Stamp = $stamp }
+    $State.SizesDirty = $true
     return $size
+}
+
+function Get-SizeFile { return (Join-Path $ProfileRoot 'launcher-sizes.json') }
+
+function Import-SizeCache {
+    $path = Get-SizeFile
+    if (-not (Test-Path -LiteralPath $path)) { return }
+    try {
+        $j = [IO.File]::ReadAllText($path, [Text.Encoding]::UTF8) | ConvertFrom-Json
+        foreach ($prop in $j.PSObject.Properties) {
+            # Time 을 아주 옛날로 둬서, 마지막 사용 시각(Stamp)이 같을 때만 저장된 값을 써요
+            $State.Sizes[$prop.Name] = @{ Size = [double]$prop.Value.size; Stamp = [long]$prop.Value.stamp; Time = [datetime]::MinValue }
+        }
+    } catch { }
+}
+
+function Export-SizeCache {
+    if (-not $State.SizesDirty) { return }
+    $State.SizesDirty = $false
+    try {
+        $o = [ordered]@{}
+        foreach ($k in @($State.Sizes.Keys)) {
+            if (-not (Test-Path -LiteralPath $k)) { continue }   # 지워진 프로필은 빼요
+            $o[$k] = [ordered]@{ size = [long]$State.Sizes[$k].Size; stamp = [long]$State.Sizes[$k].Stamp }
+        }
+        $json = [pscustomobject]$o | ConvertTo-Json -Compress -Depth 3
+        [IO.File]::WriteAllText((Get-SizeFile), $json, (New-Object System.Text.UTF8Encoding($false)))
+    } catch { }
+}
+
+function Get-CachePaths($P) {
+    foreach ($n in $CacheNames) {
+        $x = Join-Path $P.DataDir $n
+        if (Test-Path -LiteralPath $x) { $x }
+    }
+}
+
+function Get-CacheSize($P) {
+    $sum = [double]0
+    foreach ($x in @(Get-CachePaths $P)) { $sum += Get-FolderSize $x }
+    return $sum
+}
+
+# 캐시 정리: 로그인과 설정은 건드리지 않고, 디코가 다시 만들 수 있는 임시 파일만 지워요
+function Clear-ProfileCache($Targets) {
+    $map = Get-RunningMap
+    $todo = New-Object 'System.Collections.Generic.List[object]'
+    $sizes = @{}
+    $total = [double]0
+    Out-Line ''
+    Out-Line '  [캐시 정리]' 'Cyan'
+    foreach ($p in $Targets) {
+        $label = Format-Cell (Get-Label $p) 22
+        if (Test-Running $p $map) { Out-Line ('    ' + $label + '켜져 있어서 건너뛰어요. (X 로 끈 다음 다시)') 'DarkGray'; continue }
+        Out-Text ('    ' + $label + '계산 중...') 'DarkGray'
+        $s = Get-CacheSize $p
+        Out-Text ("`r    " + $label) 'White'
+        if ($s -le 0) { Out-Line '정리할 캐시가 없어요.' 'DarkGray'; continue }
+        Out-Line ((Format-Size $s) + '          ') 'DarkCyan'
+        $sizes[$p.Key] = $s
+        $total += $s
+        $todo.Add($p)
+    }
+    Out-Line ''
+    if ($todo.Count -eq 0) { Wait-Enter; return }
+    Out-Line ('  모두 ' + (Format-Size $total) + ' 를 비울 수 있어요. 로그인과 설정은 그대로예요.') 'White'
+    Out-Line '  다음에 켤 때 처음 몇 초는 조금 느릴 수 있어요.' 'DarkGray'
+    if (-not (Confirm-Ask '  정리할까요? (Y/n)' $true)) { return }
+    $freed = [double]0
+    foreach ($p in $todo) {
+        $failed = $false
+        foreach ($x in @(Get-CachePaths $p)) {
+            try { [IO.Directory]::Delete($x, $true) } catch { $failed = $true }
+        }
+        [void]$State.Sizes.Remove($p.Dir.ToLowerInvariant())
+        $freed += [Math]::Max(0, $sizes[$p.Key] - (Get-CacheSize $p))
+        if ($failed) { Add-Notice ((Get-Label $p) + ': 일부 캐시는 사용 중이라 남았어요.') 'Yellow' }
+    }
+    Add-Notice ('캐시를 정리했어요. ' + (Format-Size $freed) + ' 비웠어요.') 'Green'
+}
+
+# 프로필 삭제: 기본 디스코드와 켜져 있는 프로필은 지우지 않고, 휴지통으로 보내요
+function Remove-Profiles($Targets) {
+    $map = Get-RunningMap
+    if ($null -eq $map) { Add-Notice '디코 프로세스 정보를 읽지 못해서, 안전을 위해 지우지 않았어요.' 'Yellow'; return }
+    $todo = New-Object 'System.Collections.Generic.List[object]'
+    foreach ($p in $Targets) {
+        if ($p.IsMain) { Add-Notice '기본 디스코드(0번)는 지울 수 없어요.' 'Yellow'; continue }
+        if (Test-Running $p $map) { Add-Notice ($p.Name + ': 켜져 있어서 못 지워요. X 로 먼저 끄세요.') 'Yellow'; continue }
+        $todo.Add($p)
+    }
+    if ($todo.Count -eq 0) { return }
+    Out-Line ''
+    Out-Line '  [프로필 삭제]' 'Cyan'
+    Out-Text '  용량 계산 중...' 'DarkGray'
+    $sizes = @{}
+    $total = [double]0
+    foreach ($p in $todo) { $sizes[$p.Key] = Get-CachedSize $p; $total += $sizes[$p.Key] }
+    Out-Text "`r                    `r"
+    $shown = 0
+    foreach ($p in $todo) {
+        if ($shown -ge 10) { Out-Line ('    ... 외 ' + ($todo.Count - $shown) + '개') 'DarkGray'; break }
+        Out-Text ('    ' + (Format-Cell $p.Name 22)) 'White'
+        Out-Text (Format-Cell (Format-Size $sizes[$p.Key]) 10) 'DarkCyan'
+        Out-Line $p.Memo 'Gray'
+        $shown++
+    }
+    Out-Line ('  모두 ' + $todo.Count + '개, ' + (Format-Size $total)) 'White'
+    Out-Line ''
+    Out-Line '  지우면 그 프로필의 로그인과 설정이 사라져요. (다시 쓰려면 새로 만들고 로그인)' 'Yellow'
+    Out-Line '  휴지통으로 보내요. 단, 휴지통 크기보다 크면 바로 지워질 수 있어요.' 'DarkGray'
+    if (-not (Confirm-Ask '  정말 지울까요? (y/N)' $false)) { Add-Notice '지우지 않았어요.' 'DarkGray'; return }
+    Add-Type -AssemblyName Microsoft.VisualBasic
+    $ok = 0
+    foreach ($p in $todo) {
+        $full = Get-FullPath $p.Dir
+        # 프로필 폴더 바로 아래에 있는 폴더가 아니면 절대 건드리지 않아요
+        if ([IO.Path]::GetDirectoryName($full) -ine $RootFull) { Add-Notice ($p.Name + ': 프로필 폴더 밖이라 지우지 않았어요.') 'Yellow'; continue }
+        Out-Line ('  지우는 중: ' + $p.Name) 'DarkGray'
+        try {
+            [Microsoft.VisualBasic.FileIO.FileSystem]::DeleteDirectory($full,
+                [Microsoft.VisualBasic.FileIO.UIOption]::OnlyErrorDialogs,
+                [Microsoft.VisualBasic.FileIO.RecycleOption]::SendToRecycleBin)
+            [void]$State.Sizes.Remove($p.Dir.ToLowerInvariant())
+            $State.SizesDirty = $true
+            $ok++
+        } catch {
+            Add-Notice ($p.Name + ': 지우지 못했어요. ' + $_.Exception.Message) 'Yellow'
+        }
+    }
+    if ($ok -gt 0) { Add-Notice ('프로필 ' + $ok + '개를 휴지통으로 보냈어요. 실수였다면 휴지통에서 되살릴 수 있어요.') 'Green' }
 }
 
 function Show-Field([string]$Label, [string]$Value) {
@@ -783,27 +1110,38 @@ function Show-Field([string]$Label, [string]$Value) {
 function Show-Info($P, $Map) {
     Out-Line ''
     Out-Line ('  [' + (Get-Label $P) + ']') 'Cyan'
-    $state = '꺼짐'
+    # 주의: PowerShell 변수는 대소문자를 안 가려요. $state 라고 쓰면 전역 $State 를 가려 버려서 $status 를 써요
+    $status = '꺼짐'
     if (Test-Running $P $Map) {
-        $state = '켜짐'
-        if ($null -ne $Map -and $Map[$P.Key].Count -gt 0) { $state = $state + ' (PID ' + (($Map[$P.Key]) -join ', ') + ')' }
+        $status = '켜짐'
+        if ($null -ne $Map -and $Map[$P.Key].Count -gt 0) { $status = $status + ' (PID ' + (($Map[$P.Key]) -join ', ') + ')' }
     } elseif (-not $P.IsMain -and -not $P.HasData) {
-        $state = '새 프로필 (아직 한 번도 안 켰어요)'
+        $status = '새 프로필 (아직 한 번도 안 켰어요)'
     }
     $memo = $P.Memo
     if (-not $memo) { $memo = '-' }
-    $grp = '안 함'
-    if ($P.Group) { $grp = '포함 (*)' }
+    $grp = '아니요'
+    if ($P.Group) { $grp = '예 (* 표시, A 로 같이 켜져요)' }
     Show-Field '경로' $P.Dir
-    Show-Field '상태' $state
+    Show-Field '상태' $status
+    if (Test-Running $P $Map) {
+        if ($State.Run.Stale.ContainsKey($P.Key)) { Show-Field '버전' '옛 버전으로 켜져 있어요. X 로 끄고 다시 켜면 새 버전으로 켜져요.' }
+        if ($StableMode) {
+            if ($State.Run.Plain.ContainsKey($P.Key)) { Show-Field '안정 모드' '빠져 있어요. 화면 공유를 한다면 X 로 끄고 여기서 다시 켜 주세요.' }
+            else { Show-Field '안정 모드' '켜져 있어요.' }
+        }
+    }
     Show-Field '메모' $memo
-    Show-Field '일괄 켜기' $grp
+    Show-Field '즐겨찾기' $grp
     if (-not $P.IsMain) { Show-Field '만든 날짜' (Format-Full $P.Created) }
     Show-Field '마지막 사용' (Format-Full $P.LastUsed)
     Out-Text ('    ' + (Format-Cell '용량' 13) + '계산 중...') 'DarkGray'
     $size = Get-FolderSize $P.Dir
+    $cache = Get-CacheSize $P
+    $txt = Format-Size $size
+    if ($cache -gt 0) { $txt = $txt + '  (그중 캐시 ' + (Format-Size $cache) + ', C 로 정리할 수 있어요)' }
     Out-Text ("`r    " + (Format-Cell '용량' 13)) 'DarkGray'
-    Out-Line (Format-Cell (Format-Size $size) 20)
+    Out-Line ($txt + (' ' * [Math]::Max(0, 12 - (Get-Width $txt))))
 }
 
 function Get-DiscordVersionText {
@@ -812,66 +1150,172 @@ function Get-DiscordVersionText {
     return $app.Name
 }
 
-function Show-HelpRow([string]$Key, [string]$Text) {
+
+# ============================== 도움말 ===============================
+# 4쪽으로 나눠서 한 화면에 다 보이게 했어요: 1 처음 쓰는 법 / 2 명령어 모음 / 3 자주 묻는 질문 / 4 화면 공유 안정성
+
+function Write-HelpHead([int]$Page) {
+    $titles = @('처음 쓰는 법', '명령어 모음', '자주 묻는 질문', '화면 공유 안정성')
+    Out-Line ''
+    Out-Line ('  ' + $AppName + ' ' + $Version + ' 도움말') 'Cyan'
+    Out-Text '  '
+    for ($i = 0; $i -lt $titles.Count; $i++) {
+        $t = [string]($i + 1) + ' ' + $titles[$i]
+        if ($i + 1 -eq $Page) { Out-Text ('[' + $t + ']') 'Yellow' } else { Out-Text (' ' + $t + ' ') 'DarkGray' }
+        Out-Text ' '
+    }
+    Out-Line ''
+    Out-Line ('  ' + ('-' * 76)) 'DarkGray'
+}
+
+function Write-HelpTitle([string]$Text) {
+    Out-Line ''
+    Out-Line ('  ' + $Text) 'Cyan'
+}
+
+function Write-HelpRow([string]$Key, [string]$Text, [string]$Example = '') {
     Out-Text ('    ' + (Format-Cell $Key 12)) 'Yellow'
-    Out-Line $Text
+    if (-not $Example) { Out-Line $Text; return }
+    if ((Get-Width $Text) -lt 34) { Out-Text (Format-Cell $Text 34) } else { Out-Text ($Text + '   ') }
+    Out-Line $Example 'DarkGray'
+}
+
+function Write-HelpQ([string]$Question) {
+    Out-Line ''
+    Out-Text '  Q. ' 'Cyan'
+    Out-Line $Question 'White'
+}
+
+function Show-HelpStart {
+    Write-HelpHead 1
+    Write-HelpTitle '프로필이 뭔가요?'
+    Out-Rich '    디스코드 하나 = 프로필 하나예요. 프로필마다 로그인과 설정이 따로 저장돼요.'
+    Out-Rich '    {0}번 기본 디스코드는 원래 쓰던 디스코드(본계정)예요.'
+    Write-HelpTitle '1. 부계정 디스코드 만들기'
+    Out-Rich '    {N} 을 입력하고 이름을 정해요. 이름은 영문으로 써요. (예: sub1, stream)'
+    Out-Rich '    이어서 나오는 메모에 한글 설명을 적어 두면 구분하기 쉬워요. (예: 방송용 부계)'
+    Write-HelpTitle '2. 처음 한 번만 로그인'
+    Out-Rich '    새 디스코드 창이 뜨면 그 프로필에서 쓸 계정으로 로그인해요.'
+    Out-Rich '    다음부터는 로그인된 채로 바로 켜져요.'
+    Write-HelpTitle '3. 켜기'
+    Out-Rich '    목록 왼쪽의 번호를 입력하고 Enter.   예) {1}     여러 개: {1,3}  또는  {1-3}'
+    Out-Rich '    {A} 를 입력하면 즐겨찾기(* 표시)에 있는 디스코드가 한 번에 켜져요.'
+    Out-Rich '    새로 만든 프로필은 즐겨찾기에 자동으로 들어가요. 넣고 빼기는 {!번호}  예) {!2}'
+    Write-HelpTitle '4. 끄기'
+    Out-Rich '    {X 번호}  예) {X 1}        {X A} = 켜져 있는 디스코드 전부 끄기'
+    Out-Rich '    창을 닫아도 트레이(작업 표시줄 오른쪽 아래)에 남아 있을 수 있어요.'
+    Out-Rich '    그럴 때도 X 로 끄면 완전히 꺼져요.'
+    Write-HelpTitle '5. 바탕화면 바로 가기 (선택)'
+    Out-Rich '    {S 번호}  예) {S 1}    더블클릭하면 메뉴 없이 그 디스코드가 바로 켜져요.'
+    Out-Rich '    {S A}     즐겨찾기 전부 켜기 바로 가기'
+    Out-Rich '    {S B}     윈도우가 켜질 때 즐겨찾기 디코 자동으로 켜기 (다시 S B = 끄기)'
+}
+
+function Show-HelpCommands {
+    Write-HelpHead 2
+    Write-HelpTitle '켜기'
+    Write-HelpRow '번호' '그 번호 디스코드 켜기' '예) 2     1,3     1-3'
+    Write-HelpRow 'A' '즐겨찾기(*) 전부 켜기'
+    Write-HelpRow 'A -번호' '그 번호만 빼고 즐겨찾기 켜기' '예) A -0     A -2,3'
+    Write-HelpTitle '끄기  (트레이에 숨어 있어도 꺼져요)'
+    Write-HelpRow 'X 번호' '그 번호 끄기' '예) X 2     X 1,3'
+    Write-HelpRow 'X A' '켜져 있는 디스코드 전부 끄기 (기본 디스코드 포함)'
+    Write-HelpRow 'X -번호' '그 번호만 빼고 전부 끄기' '예) X -0 = 본계정만 남기기'
+    Write-HelpTitle '프로필 관리'
+    Write-HelpRow 'N' '새 프로필 만들기'
+    Write-HelpRow '!번호' '즐겨찾기에 넣기 / 빼기' '예) !2'
+    Write-HelpRow 'M 번호' '메모 쓰기 (한글 가능)' '예) M 1'
+    Write-HelpRow 'R 번호' '이름 바꾸기 (바로 가기도 같이)' '예) R 1'
+    Write-HelpRow 'S 번호' '바탕화면 바로 가기 만들기' 'S A = 즐겨찾기 전부 켜기'
+    Write-HelpRow 'S B' '윈도우 시작 때 즐겨찾기 켜기 (켜고 끄기)'
+    Write-HelpRow 'I 번호' '자세한 정보 (경로, 만든 날짜, 용량)'
+    Write-HelpRow 'C 번호' '캐시 정리 (로그인은 그대로, 용량만 줄어요)'
+    Write-HelpRow 'D 번호' '프로필 삭제 (휴지통으로)' 'D P = 예전 prof_ 폴더 전부'
+    Write-HelpRow 'O' '프로필 폴더 열기' 'O 번호 = 그 프로필 폴더'
+    Write-HelpTitle '화면'
+    Write-HelpRow 'L' '전체 프로필 보기 / 즐겨찾기로 돌아가기'
+    Write-HelpRow 'Enter' '새로 고침 (아무것도 안 쓰고 Enter)'
+    Write-HelpRow 'Q' '닫기'
+    Out-Line ''
+    Out-Line '  - 번호는 지금 화면에 보이는 목록 기준이에요.' 'DarkGray'
+    Out-Line '  - 여러 개 고르기: 1,3 = 1번과 3번   1-3 = 1번부터 3번까지' 'DarkGray'
+    Out-Line '  - 한글 자판 상태로 눌러도 돼요. (ㅁ = A, ㅌ = X, ㅜ = N ...)' 'DarkGray'
+}
+
+function Show-HelpFaq {
+    Write-HelpHead 3
+    Write-HelpQ '창을 닫았는데 계속 [켜짐]으로 나와요.'
+    Out-Rich '     트레이(작업 표시줄 오른쪽 아래)로 숨은 거예요. {X 번호} 로 끄면 완전히 꺼져요.'
+    Write-HelpQ '화면 공유가 끊기거나 검은 화면이에요.'
+    Out-Rich '     다음 쪽 {4 화면 공유 안정성} 을 봐 주세요.'
+    Write-HelpQ '디스코드가 업데이트되면 다시 설정해야 하나요?'
+    Out-Rich '     아니요. 모든 프로필이 새 버전으로 켜지고, 로그인과 설정도 그대로예요.'
+    Write-HelpQ '용량이 너무 커요.'
+    Out-Rich '     {C 번호} 로 캐시를 정리하거나, 안 쓰는 프로필은 {D 번호} 로 지우세요.'
+    Out-Rich '     예전 실행기가 만든 prof_ 폴더는 {D P} 로 한 번에 지울 수 있어요.'
+    Write-HelpQ '안전한가요?'
+    Out-Rich '     디스코드 파일을 고치지 않고, 로그인 정보를 읽거나 보내지 않고, 인터넷에도'
+    Out-Rich '     연결하지 않아요. 이 파일을 메모장으로 열면 코드를 전부 볼 수 있어요.'
+    Out-Rich '     단, 프로필 폴더에는 로그인 정보가 들어 있어요. 남에게 주면 계정을 뺏길 수 있어요.' 'Yellow'
+    Write-HelpQ '바로 가기가 안 켜져요.'
+    Out-Rich '     이 실행기 파일을 다른 곳으로 옮겼다면 {S 번호} 로 다시 만들어 주세요.'
+    Write-HelpQ '디스코드를 다른 곳에 설치했어요.'
+    Out-Rich '     이 파일을 메모장으로 열고, 위쪽 [설정]의 $DiscordDir 줄을 고쳐 주세요.'
+    Write-HelpTitle '경로 정보'
+    Show-Field '실행기 파일' $SelfPath
+    Show-Field '디스코드' ($DiscordDir + '  (' + (Get-DiscordVersionText) + ')')
+    Show-Field '기본 디코' $MainDataDir
+    Show-Field '프로필 폴더' $ProfileRoot
+    Show-Field 'PowerShell' ([string]$PSVersionTable.PSVersion)
+}
+
+function Show-HelpStream {
+    Write-HelpHead 4
+    Write-HelpTitle '이 실행기가 알아서 해 주는 것'
+    $mode = '켜짐'
+    if (-not $StableMode) { $mode = '꺼짐 (파일 위쪽 설정의 $StableMode)' }
+    Out-Rich ('    - 안정 모드 [' + $mode + ']')
+    Out-Rich '      디코 창을 최소화하거나 다른 창에 가려도 화면 공유와 영상이 느려지지 않게 켜요.'
+    Out-Rich '      대신 메모리와 CPU를 조금 더 써요.'
+    Out-Rich '    - 여러 개를 켤 때 하나씩 차례로'
+    Out-Rich '      디코들은 같은 설치 폴더를 같이 써서, 동시에 켜면 업데이트끼리 꼬일 수 있어요.'
+    Out-Rich '      그래서 앞의 디코가 업데이트 확인까지 끝내고 다 뜬 뒤에 다음 걸 켜요.'
+    Out-Rich '    - 디스코드가 업데이트됐는데 옛 버전으로 켜져 있는 디코는 목록에 {옛 버전} 으로 보여 줘요.' 'Gray' 'Yellow'
+    Write-HelpTitle '직접 해 두면 좋은 것'
+    Out-Rich '    - 업데이트 뒤에는 {X A} 로 모두 끄고 {A} 로 다시 켜기. 버전이 섞이면 화면 공유가 끊길 수 있어요.'
+    Out-Rich '    - 부계정 디코는 {게임 오버레이 끄기} (디코 설정). 여러 디코가 한 게임에 겹쳐 들어가면' 'Gray' 'White'
+    Out-Rich '      게임이나 방송이 멈출 수 있어요.'
+    Out-Rich '    - 소리까지 공유할 때는 {전체 화면 대신 창(앱)을 골라} 공유하기.' 'Gray' 'White'
+    Out-Rich '      전체 화면은 다른 디코에서 들리는 통화 소리까지 같이 나가요.'
+    Out-Rich '    - 눌러서 말하기 같은 {단축키는 디코마다 다르게}. 같으면 한 디코만 반응해요.' 'Gray' 'White'
+    Out-Rich '    - 여러 디코로 동시에 방송하면 그래픽카드의 영상 인코더를 나눠 써요.'
+    Out-Rich '      끊기거나 검은 화면이 되면 그 디코의 설정 > 음성 및 비디오 에서'
+    Out-Rich '      {하드웨어 가속(H.264) 옵션을 꺼} 보세요. 인코딩을 CPU가 대신해요.' 'Gray' 'White'
+    Out-Rich '    - 기본 디스코드가 윈도우 시작 때 자동으로 켜지면 안정 모드가 빠져요.'
+    Out-Rich '      디코 설정 > Windows 설정 에서 자동 시작을 끄고, 여기서 {S B} 를 입력하면'
+    Out-Rich '      윈도우가 켜질 때 즐겨찾기 디코가 안정 모드로 하나씩 차례로 켜져요. (다시 {S B} = 끄기)'
 }
 
 function Show-Help {
-    Clear-Host
-    $pad = ' ' * 16
-    Out-Line ''
-    Out-Line ('  [도움말]  ' + $AppName + ' ' + $Version + '   made by ' + $Author) 'Cyan'
-    Out-Line ''
-    Out-Line '    n, m = 목록 왼쪽에 있는 번호예요. 0 = 기본 디스코드' 'Gray'
-    Out-Line '    일괄 관리 목록 = 평소에 같이 켜는 디스코드 묶음. 처음 화면에는 이 목록만 보이고 A 로 한 번에 켜져요.' 'Gray'
-    Out-Line '    목록에 넣고 뺀 설정은 프로필 폴더 안의 launcher-info.json 에 저장돼요 (기본 디스코드는 Profiles\launcher-main.json).' 'Gray'
-    Out-Line ''
-    Out-Line '  켜기'
-    Show-HelpRow 'A' '일괄 켜기 (일괄 관리 목록에 있는 것 전부)'
-    Show-HelpRow 'A -n' 'n번 제외하고 일괄 켜기 (예: A -0 / 여러 개는 A -2,3)'
-    Show-HelpRow 'n' 'n번 켜기 (예: 2)'
-    Show-HelpRow 'n,m' '여러 개 켜기. 개수 제한 없어요 (예: 1,3,4 / 2,3,8,9)'
-    Out-Line ($pad + '이미 켜진 건 건너뛰고, 다 켜지면 ' + $CloseSeconds + '초 뒤 창이 저절로 닫혀요. (아무 키 = 메뉴로)') 'Gray'
-    Out-Line ''
-    Out-Line '  끄기 (트레이에 숨어 있어도 꺼져요)'
-    Show-HelpRow 'X A' '일괄 끄기. 켜져 있는 디스코드를 기본 디스코드까지 전부 바로 꺼요.'
-    Show-HelpRow 'X -n' 'n번 제외하고 일괄 끄기 (예: X -0 = 기본 디스코드만 남기고 끄기)'
-    Show-HelpRow 'X n' 'n번 끄기 (한 번 물어봐요)'
-    Show-HelpRow 'X n,m' '여러 개 끄기'
-    Out-Line ''
-    Out-Line '  관리'
-    Show-HelpRow '!n' 'n번을 일괄 관리 목록에 추가 (이미 있다면 삭제). 0번 기본 디스코드도 돼요.'
-    Show-HelpRow 'N' '새 디스코드 프로필 생성 (이름은 영문/숫자/-/_ 만). 만들면 목록에 바로 들어가요.'
-    Show-HelpRow 'M n' 'n번 메모 작성 (한글 가능. 계정 이름이나 용도)'
-    Show-HelpRow 'S n' 'n번 바탕화면에 바로 가기 생성 (S A = 일괄 켜기 바로 가기)'
-    Show-HelpRow 'I n' 'n번 프로필 정보 확인 (경로, 만든 날짜, 마지막 사용, 용량)'
-    Show-HelpRow 'O' '프로필 폴더 열기. 이름 바꾸기와 삭제는 열린 탐색기에서 직접 해요.'
-    Show-HelpRow 'O n' 'n번 프로필 폴더 열기'
-    Show-HelpRow 'L' '디스코드 프로필 전체 목록 보기 (예전 prof_ 폴더 포함). 다시 L = 돌아가기'
-    Out-Line ($pad + '번호는 지금 보고 있는 목록 기준이에요. L 목록에서 !n 으로 넣고 빼면 돼요.') 'Gray'
-    Show-HelpRow 'Enter' '새로 고침'
-    Show-HelpRow 'Q' '닫기'
-    Out-Line ''
-    Out-Line '  알아 두면 좋은 점'
-    Out-Line '    - 한글 자판 상태로 눌러도 돼요. (ㅁ = A, ㅌ = X, ㅜ = N ...)' 'Gray'
-    Out-Line '    - 마지막 사용 = 그 프로필 디코가 마지막으로 켜져 있던 때예요.' 'Gray'
-    Out-Line '    - 디스코드 설치 폴더와 기본 디코 데이터 폴더는 윈도우 기본 위치에서 자동으로 찾아요.' 'Gray'
-    Out-Line '    - 디코가 업데이트되면 app-1.0.xxxx 폴더가 새로 생기고, 모든 프로필이 그 새 버전으로 켜져요.' 'Gray'
-    Out-Line '      프로필 폴더에는 로그인과 설정만 들어 있어서 다시 만들 필요가 없어요.' 'Gray'
-    Out-Line '      프로필 이름 제한(영문)은 N 으로 새로 만들 때만이고, 탐색기에서 만든 폴더도 쓸 수 있어요.' 'Gray'
-    Out-Line '    - 켜져 있는 프로필은 폴더 이름을 바꾸거나 지울 수 없어요. 먼저 X 로 끄세요.' 'Gray'
-    Out-Line '    - 폴더 이름을 바꾸거나 이 실행기 파일을 옮기면, 바로 가기는 S 로 다시 만들어야 해요.' 'Gray'
-    Out-Line '    - 디코 설정의 "트레이로 최소화"가 켜져 있으면 창을 닫아도 [켜짐]으로 남아요.' 'Gray'
-    Out-Line '      완전히 끄려면 여기서 X 번호를 쓰세요.' 'Gray'
-    Out-Line ''
-    Show-Field '실행기 파일' $SelfPath
-    Show-Field '기본 디코' $MainDataDir
-    Show-Field '디스코드' ($DiscordDir + '  (' + (Get-DiscordVersionText) + ')')
-    Show-Field '프로필 폴더' $ProfileRoot
-    Show-Field 'PowerShell' ([string]$PSVersionTable.PSVersion)
-    Out-Line ''
-    Wait-Enter
+    $page = 1
+    while ($true) {
+        Clear-Host
+        switch ($page) {
+            1 { Show-HelpStart }
+            2 { Show-HelpCommands }
+            3 { Show-HelpFaq }
+            default { Show-HelpStream }
+        }
+        Out-Line ''
+        if ($page -lt 4) { Write-KeyRow '' @('Enter', '다음 쪽', '1~4', '쪽 고르기', 'Q', '메뉴로') }
+        else { Write-KeyRow '' @('Enter', '메뉴로', '1~4', '쪽 고르기') }
+        $a = Read-Input '  입력'
+        if ($null -eq $a) { return }
+        $a = (Convert-Jamo $a.Trim()).ToLowerInvariant()
+        if ($a -eq '') { if ($page -ge 4) { return }; $page++; continue }
+        if ($a -match '^[1-4]$') { $page = [int]$a; continue }
+        return
+    }
 }
 
 
@@ -884,9 +1328,30 @@ function Get-ConsoleWidth {
     return $w
 }
 
+# 명령 안내 한 줄 (도움말 하단, 표 하단 등): [제목] 키 설명   키 설명 ...
+function Write-KeyRow([string]$Head, $Pairs) {
+    $limit = (Get-ConsoleWidth) - 4
+    $indent = 2
+    if ($Head) { Out-Text ('  ' + (Format-Cell $Head 6)) 'Cyan'; $indent = 8 } else { Out-Text '  ' }
+    $x = $indent
+    for ($i = 0; $i -lt $Pairs.Count; $i += 2) {
+        $k = [string]$Pairs[$i]
+        $d = [string]$Pairs[$i + 1]
+        $w = (Get-Width $k) + 1 + (Get-Width $d)
+        if ($x -gt $indent) {
+            if ($x + 3 + $w -gt $limit) { Out-Line ''; Out-Text (' ' * $indent); $x = $indent }
+            else { Out-Text '   '; $x += 3 }
+        }
+        Out-Text $k 'Yellow'
+        Out-Text (' ' + $d) 'Gray'
+        $x += $w
+    }
+    Out-Line ''
+}
+
 function Show-PathRow([string]$Label, [string]$Value, [string]$Note) {
-    Out-Text ('  ' + (Format-Cell $Label 22)) 'DarkGray'
-    Out-Text $Value
+    Out-Text ('  ' + (Format-Cell $Label 15)) 'DarkGray'
+    Out-Text $Value 'Gray'
     if ($Note) { Out-Text ('  ' + $Note) 'DarkGray' }
     Out-Line ''
 }
@@ -897,17 +1362,38 @@ function Write-TableBorder($Widths) {
     Out-Line $s 'DarkGray'
 }
 
-# 명령 안내: 창이 넓으면 표 3칸, 좁으면 위아래로
-function Write-KeyTable {
-    $heads = @('켜기', '끄기', '관리')
+# 명령 안내: 창이 104칸 이상이면 3칸 표 (총 100칸), 좁으면 세로 3블록
+function Write-KeyTable([int]$ConsoleW) {
+    $heads = @('켜기 / 끄기', '프로필 관리', '정리 / 바로 가기')
     $cols = @(
-        @(@('A', '일괄 켜기'), @('A -n', 'n번 제외하고 일괄 켜기'), @('A -n,m', '여러 개 제외하고 일괄 켜기'), @('n', 'n번 켜기'), @('n,m', '여러 개 켜기 (예: 1,3,4)')),
-        @(@('X A', '일괄 끄기 (켜진 것 전부)'), @('X -n', 'n번 제외하고 일괄 끄기'), @('X n', 'n번 끄기'), @('X n,m', '여러 개 끄기')),
-        @(@('!n', 'n번 일괄 관리 목록에 추가'), @('', '(이미 있다면 삭제)'), @('N', '새 디스코드 프로필 생성'), @('', '(영문/숫자/-/_ 만)'), @('M n', 'n번 메모 작성 (한글 가능)'), @('S n', 'n번 바탕화면에 바로 가기 생성'), @('I n', 'n번 프로필 정보 확인'), @('O', '프로필 폴더 열기 (삭제, 편집)'), @('O n', 'n번 프로필 폴더 열기'))
+        @(
+            @('n',    'n번 켜기 (1,3 / 1-3)'),
+            @('A',    '즐겨찾기(*) 전부 켜기'),
+            @('A -n', 'n번 빼고 전부 켜기'),
+            @('X n',  'n번 끄기 (X 1,3)'),
+            @('X A',  '켜진 디코 전부 끄기'),
+            @('X -n', 'n번 빼고 전부 끄기')
+        ),
+        @(
+            @('N',   '새 프로필 만들기'),
+            @('!n',  '즐겨찾기 넣기 / 빼기'),
+            @('M n', '메모 쓰기 (한글 가능)'),
+            @('R n', '프로필 이름 바꾸기'),
+            @('I n', '프로필 정보 확인'),
+            @('O',   '폴더 열기 (O n = n번)')
+        ),
+        @(
+            @('S n', '바탕화면 바로 가기'),
+            @('S A', '즐겨찾기 켜기 바로 가기'),
+            @('S B', '부팅 때 자동 켜기 (토글)'),
+            @('C n', '캐시 정리 (로그인 유지)'),
+            @('D n', '프로필 삭제 (휴지통)'),
+            @('D P', '예전 prof_ 폴더 정리')
+        )
     )
-    $keyW   = @(8, 7, 5)
-    $widths = @(36, 33, 37)
-    if ((Get-ConsoleWidth) -ge 114) {
+    $keyW   = @(7, 6, 6)
+    $widths = @(31, 31, 34)
+    if ($ConsoleW -ge 104) {
         $rows = 0
         foreach ($c in $cols) { if ($c.Count -gt $rows) { $rows = $c.Count } }
         Write-TableBorder $widths
@@ -923,10 +1409,8 @@ function Write-KeyTable {
             for ($j = 0; $j -lt 3; $j++) {
                 $k = ''; $d = ''
                 if ($r -lt $cols[$j].Count) { $k = $cols[$j][$r][0]; $d = $cols[$j][$r][1] }
-                $dc = 'Gray'
-                if ($k -eq '') { $dc = 'DarkGray' }
                 Out-Text (' ' + (Format-Cell $k $keyW[$j])) 'Yellow'
-                Out-Text (Format-Cell $d ($widths[$j] - 1 - $keyW[$j])) $dc
+                Out-Text (Format-Cell $d ($widths[$j] - 1 - $keyW[$j])) 'Gray'
                 Out-Text '|' 'DarkGray'
             }
             Out-Line ''
@@ -936,40 +1420,53 @@ function Write-KeyTable {
         for ($j = 0; $j -lt 3; $j++) {
             Out-Line ('  [' + $heads[$j] + ']') 'Cyan'
             foreach ($row in $cols[$j]) {
-                $dc = 'Gray'
-                if ($row[0] -eq '') { $dc = 'DarkGray' }
-                Out-Text ('    ' + (Format-Cell $row[0] 8)) 'Yellow'
-                Out-Line $row[1] $dc
+                Out-Text ('    ' + (Format-Cell $row[0] 7)) 'Yellow'
+                Out-Line $row[1] 'Gray'
             }
         }
     }
-    $lText = '디스코드 프로필 목록 확인하기'
-    if ($State.ShowOld) { $lText = '일괄 관리 목록으로 돌아가기' }
-    Write-Keys '   ' @('Enter', '새로 고침', 'L', $lText, '?', '도움말', 'Q', '닫기')
+    $lText = '전체 프로필 보기'
+    if ($State.ShowOld) { $lText = '즐겨찾기로 돌아가기' }
+    Write-KeyRow '' @('Enter', '새로 고침', 'L', $lText, '?', '도움말 (4쪽)', 'Q', '닫기')
 }
 
 function Show-Menu($Profiles, $All, $Map) {
     Clear-Host
-    # 칸 너비: 번호 8 + 이름 22 + 상태 11 + 마지막 사용 13 + 용량 10 = 64, 나머지는 메모 (창 너비에 맞춤)
-    $memoWidth = [Math]::Max(16, [Math]::Min(40, (Get-ConsoleWidth) - 65))
+    $cw = Get-ConsoleWidth
+    # 3칸 표 폭(100칸)에 맞춰 상단/목록 구분선을 칼같이 정렬해요
+    $lineW = 100
+    if ($cw -lt 104) { $lineW = [Math]::Max(76, $cw - 4) }
+    $memoWidth = [Math]::Max(16, $lineW - 62)
     $bar = '  ' + ('-' * (62 + $memoWidth))
     Out-Line ''
     Out-Text ('  ' + $AppName + ' ') 'Cyan'
     Out-Text $Version 'DarkCyan'
-    Out-Line ('   made by ' + $Author) 'Magenta'
+    Out-Text ('   made by ' + $Author) 'Magenta'
+    Out-Text '      안정 모드: ' 'DarkGray'
+    if ($StableMode) { Out-Text '켜짐' 'Green' } else { Out-Text '꺼짐' 'DarkGray' }
+    if (Test-Path -LiteralPath (Get-BootLinkPath)) {
+        Out-Text '   부팅 켜기: ' 'DarkGray'
+        Out-Text '켜짐' 'Green'
+    }
     Out-Line ''
-    Show-PathRow '디스코드 경로' $DiscordDir ('(ver : ' + (Get-DiscordVersionText) + ')')
-    Show-PathRow '기본 디스코드 데이터' $MainDataDir ''
-    Show-PathRow '디스코드 프로필 폴더' $ProfileRoot ''
+    Out-Line ('  ' + ('=' * (62 + $memoWidth))) 'DarkGray'
+    Show-PathRow '디스코드 경로' $DiscordDir ('(' + (Get-DiscordVersionText) + ')')
+    Show-PathRow '프로필 폴더' $ProfileRoot ''
+    Show-PathRow '기본 데이터' $MainDataDir ''
     if ($null -eq $Map) { Out-Line '  (디코 프로세스 정보를 읽지 못해서 켜짐/꺼짐이 정확하지 않을 수 있어요)' 'DarkYellow' }
+    if ($State.InTemp) { Out-Line '  압축 파일 안에서 바로 실행했어요. 압축을 풀고 실행해야 바로 가기를 만들 수 있어요.' 'Yellow' }
     Out-Line ''
-    Write-KeyTable
+    Write-KeyTable $cw
     Out-Line ''
+    $runCount = @($Profiles | Where-Object { Test-Running $_ $Map }).Count
     if ($State.ShowOld) {
-        Out-Text '  [전체 디스코드 프로필 목록]' 'Cyan'
-        Out-Line '   * = 일괄 관리 목록에 있는 것.  !n 으로 넣고 빼요.  L = 돌아가기' 'DarkGray'
+        Out-Text '  [전체 프로필]' 'Cyan'
+        Out-Text ('  (켜짐 ' + $runCount + ' / 전체 ' + $Profiles.Count + ')') 'DarkCyan'
+        Out-Line '   * = 즐겨찾기.  !n 으로 넣고 빼요.' 'DarkGray'
     } else {
-        Out-Line '  [일괄 관리 목록]' 'Cyan'
+        Out-Text '  [즐겨찾기]' 'Cyan'
+        Out-Text ('  (켜짐 ' + $runCount + ' / 전체 ' + $Profiles.Count + ')') 'DarkCyan'
+        Out-Line '   A = 전부 켜기,  A -n = 빼고 켜기' 'DarkGray'
     }
     Out-Line $bar 'DarkGray'
     Out-Line ('  ' + (Format-Cell '번호' 6) + (Format-Cell '이름' 22) + (Format-Cell '상태' 11) + (Format-Cell '마지막 사용' 13) + (Format-Cell '용량' 10) + '메모') 'DarkGray'
@@ -982,7 +1479,10 @@ function Show-Menu($Profiles, $All, $Map) {
         $nameColor = 'White'
         if (-not $p.Group) { $nameColor = 'DarkGray' } elseif ($p.IsMain) { $nameColor = 'Cyan' }
         Out-Text ((Format-Cell (Get-Label $p) 20) + '  ') $nameColor
-        if (Test-Running $p $Map) { Out-Text ((Format-Cell '켜짐' 9) + '  ') 'Green' }
+        if (Test-Running $p $Map) {
+            if ($State.Run.Stale.ContainsKey($p.Key)) { Out-Text ((Format-Cell '옛 버전' 9) + '  ') 'Yellow' }
+            else { Out-Text ((Format-Cell '켜짐' 9) + '  ') 'Green' }
+        }
         elseif (-not $p.IsMain -and -not $p.HasData) { Out-Text ((Format-Cell '새 프로필' 9) + '  ') 'Yellow' }
         else { Out-Text ((Format-Cell '꺼짐' 9) + '  ') 'DarkGray' }
         Out-Text ((Format-Cell (Format-When $p.LastUsed) 11) + '  ') 'Gray'
@@ -992,26 +1492,33 @@ function Show-Menu($Profiles, $All, $Map) {
         $memo = (Format-Cell $p.Memo $memoWidth).TrimEnd()
         Out-Line $memo 'Gray'
     }
+    Out-Line $bar 'DarkGray'
     $others = @($All | Where-Object { -not $_.IsMain })
     $named = @($others | Where-Object { -not (Test-OldProfile $_) }).Count
+    $oldCount = @($others | Where-Object { Test-OldProfile $_ }).Count
     $outside = @($others | Where-Object { -not $_.Group })
     $outsideOld = @($outside | Where-Object { Test-OldProfile $_ }).Count
     if ($named -eq 0) {
-        Out-Line '        아직 직접 만든 프로필이 없어요. N 을 입력해 만들어 보세요.' 'Yellow'
+        Out-Rich '  처음이라면 {N} 을 입력해서 부계정용 프로필을 만들어 보세요. 쉬운 사용법은 {?}' 'Yellow' 'White'
     }
     if (-not $State.ShowOld -and $outside.Count -gt 0) {
-        $t = '+ 일괄 관리 목록에 없는 프로필 ' + $outside.Count + '개는 L 로 볼 수 있어요.'
-        if ($outsideOld -gt 0) { $t = '+ 예전 실행기가 만든 prof_ 폴더 ' + $outsideOld + '개를 포함해, 일괄 관리 목록에 없는 프로필 ' + $outside.Count + '개는 L 로 볼 수 있어요.' }
-        Out-Line ('  ' + $t) 'DarkGray'
+        $t = '  + 즐겨찾기에 없는 프로필 ' + $outside.Count + '개는 {L} 로 볼 수 있어요.'
+        if ($outsideOld -gt 0) { $t = $t + ' (예전 실행기가 만든 prof_ 폴더 ' + $outsideOld + '개 포함)' }
+        Out-Rich $t 'DarkGray'
     }
-    Out-Line $bar 'DarkGray'
-    Out-Line '  A 를 입력하면 일괄 관리 목록에 들어 있는 디스코드를 모두 켜요. A -0 처럼 입력하면 그 번호만 빼고 켜요.' 'Gray'
-    $g = @(Get-GroupTargets $All)
-    $names = '없음'
-    if ($g.Count -gt 0) { $names = ($g | ForEach-Object { Get-Label $_ }) -join ', ' }
-    Out-Text '    지금 A 로 켜지는 것: ' 'DarkGray'
-    Out-Line (Format-Cell $names 60).TrimEnd() 'White'
-    if ($outside.Count -gt 0) { Out-Line '  안 쓰는 디스코드 프로필 폴더는 용량을 많이 차지하니까 지우는 걸 추천해요. (O 로 폴더 열기)' 'DarkGray' }
+    if ($oldCount -gt 0) {
+        Out-Rich ('  + prof_ 폴더는 이제 안 써요. {D P} 를 입력하면 ' + $oldCount + '개를 한 번에 휴지통으로 보내요.') 'DarkGray'
+    }
+    # 화면 공유 안정성 알림
+    $stale = @($All | Where-Object { $State.Run.Stale.ContainsKey($_.Key) } | ForEach-Object { Get-Label $_ })
+    if ($stale.Count -gt 0) {
+        Out-Rich ('  ! 디스코드가 업데이트됐는데 옛 버전으로 켜져 있어요: ' + ($stale -join ', ')) 'Yellow'
+        Out-Rich '    버전이 섞이면 화면 공유가 끊길 수 있어요. {X A} 로 모두 끄고 {A} 로 다시 켜 주세요.' 'Yellow' 'White'
+    }
+    $plain = @($All | Where-Object { $State.Run.Plain.ContainsKey($_.Key) -and -not $State.Run.Stale.ContainsKey($_.Key) } | ForEach-Object { Get-Label $_ })
+    if ($plain.Count -gt 0) {
+        Out-Rich ('  + 안정 모드 없이 켜져 있어요: ' + ($plain -join ', ') + '   화면 공유를 한다면 {X 번호} 로 끄고 다시 켜 주세요.') 'DarkGray'
+    }
     if ($State.Notice.Count -gt 0) {
         Out-Line ''
         foreach ($n in $State.Notice) { Out-Line ('  ' + $n[0]) $n[1] }
@@ -1026,7 +1533,7 @@ function Invoke-MenuInput([string]$Raw, $Profiles, $All, $Map) {
     if (@('help', '도움말') -contains $word) { Show-Help; return }
     $in = Split-Input $Raw
     # 번호를 받지 않는 명령 뒤에 글자가 더 붙어 있으면 (예: abc) 잘못 누른 것으로 봐요
-    if (@('n', 'q', 'r', 'h', '?', 'l') -contains $in.Cmd -and $in.Arg -ne '') {
+    if (@('n', 'q', 'h', '?', 'l') -contains $in.Cmd -and $in.Arg -ne '') {
         Add-Notice ('모르는 명령이에요: ' + $Raw.Trim() + '   (? = 도움말)') 'Yellow'
         return
     }
@@ -1037,7 +1544,6 @@ function Invoke-MenuInput([string]$Raw, $Profiles, $All, $Map) {
             if ($null -eq $idx) { Add-Notice ('없는 번호이거나 잘못 입력했어요: ' + $in.Arg) 'Yellow'; return }
             Invoke-LaunchAndFinish @($idx | ForEach-Object { $Profiles[$_] })
         }
-        'r' { return }
         'l' { $State.ShowOld = -not $State.ShowOld }
         'q' { exit 0 }
         'h' { Show-Help }
@@ -1046,11 +1552,11 @@ function Invoke-MenuInput([string]$Raw, $Profiles, $All, $Map) {
             $t = @(Get-GroupTargets $Profiles)
             if ($in.Arg -ne '') {
                 $ex = Get-ExcludeIndexes $in.Arg ($Profiles.Count - 1)
-                if ($null -eq $ex) { Add-Notice ('잘못 입력했어요: ' + $Raw.Trim() + '   (예: A -2 = 2번 빼고 일괄 켜기)') 'Yellow'; return }
+                if ($null -eq $ex) { Add-Notice ('잘못 입력했어요: ' + $Raw.Trim() + '   (예: A -2 = 2번 빼고 즐겨찾기 켜기)') 'Yellow'; return }
                 $exKeys = @($ex | ForEach-Object { $Profiles[$_].Key })
                 $t = @($t | Where-Object { $exKeys -notcontains $_.Key })
             }
-            if ($t.Count -eq 0) { Add-Notice '켤 프로필이 없어요. !n 으로 일괄 관리 목록에 넣거나 N 으로 새로 만들어 주세요.' 'Yellow'; return }
+            if ($t.Count -eq 0) { Add-Notice '켤 프로필이 없어요. N 으로 새로 만들거나, L 전체 목록에서 !번호 로 즐겨찾기에 넣어 주세요.' 'Yellow'; return }
             Invoke-LaunchAndFinish $t
         }
         'n' { New-ProfileInteractive }
@@ -1070,7 +1576,7 @@ function Invoke-MenuInput([string]$Raw, $Profiles, $All, $Map) {
         'x' {
             $a = $in.Arg
             if ($a -eq '') {
-                $a = Read-Input '  끌 번호 (예: 2 / 1,3 / A = 켜진 것 전부 / -0 = 기본 디스코드 빼고 전부)'
+                $a = Read-Input '  끌 번호 (예: 2 / 1,3 / A = 전부 / -0 = 0번만 남기고 전부)'
                 if ($null -eq $a) { return }
                 $a = $a.Trim()
                 if ($a -eq '') { return }
@@ -1079,7 +1585,7 @@ function Invoke-MenuInput([string]$Raw, $Profiles, $All, $Map) {
             if ($k -eq 'a') { Invoke-Stop @($All) $true; return }
             if ($a -match '^-') {
                 $ex = Get-ExcludeIndexes $a ($Profiles.Count - 1)
-                if ($null -eq $ex) { Add-Notice ('잘못 입력했어요: ' + $Raw.Trim() + '   (예: X -0 = 기본 디스코드 빼고 모두 끄기)') 'Yellow'; return }
+                if ($null -eq $ex) { Add-Notice ('잘못 입력했어요: ' + $Raw.Trim() + '   (예: X -0 = 기본 디스코드만 남기고 끄기)') 'Yellow'; return }
                 $exKeys = @($ex | ForEach-Object { $Profiles[$_].Key })
                 Invoke-Stop @($All | Where-Object { $exKeys -notcontains $_.Key }) $true
                 return
@@ -1093,21 +1599,23 @@ function Invoke-MenuInput([string]$Raw, $Profiles, $All, $Map) {
             if ($null -ne $t) { foreach ($p in $t) { Edit-Memo $p } }
         }
         { $_ -eq '!' -or $_ -eq '*' } {
-            $t = Select-Targets $in.Arg $Profiles '  일괄 관리 목록에 넣거나 뺄 번호' $false
+            $t = Select-Targets $in.Arg $Profiles '  즐겨찾기에 넣거나 뺄 번호' $false
             if ($null -ne $t) { Switch-Group $t $Profiles }
         }
         's' {
             $a = $in.Arg
             if ($a -eq '') {
-                $a = Read-Input '  바로 가기를 만들 번호 (A = 일괄 켜기)'
+                $a = Read-Input '  바로 가기를 만들 번호 (A = 즐겨찾기 전부 켜기, B = 부팅 때 켜기 켜고 끄기)'
                 if ($null -eq $a) { return }
                 $a = $a.Trim()
                 if ($a -eq '') { return }
             }
             if ((Convert-Jamo $a) -ieq 'a') {
-                Add-Notice (New-LauncherShortcut '디코 - 일괄 켜기' '--group' '멀티 디코 실행기: 일괄 켜기') 'Green'
+                # 파일 이름은 v1.0 과 같게 둬서, 다시 만들면 바로 가기가 두 개 생기지 않아요
+                Add-Notice (New-LauncherShortcut ($LinkPrefix + '일괄 켜기') '--group' '멀티 디코 실행기: 즐겨찾기 전부 켜기') 'Green'
                 return
             }
+            if ((Convert-Jamo $a) -ieq 'b') { Switch-BootLaunch; return }
             $t = Select-Targets $a $Profiles '' $false
             if ($null -ne $t) { foreach ($p in $t) { New-ProfileShortcut $p } }
         }
@@ -1118,6 +1626,31 @@ function Invoke-MenuInput([string]$Raw, $Profiles, $All, $Map) {
             Out-Line ''
             Wait-Enter
         }
+        'r' {
+            $t = Select-Targets $in.Arg $Profiles '  이름을 바꿀 번호' $false
+            if ($null -ne $t) { foreach ($p in $t) { Rename-ProfileInteractive $p } }
+        }
+        'c' {
+            $t = Select-Targets $in.Arg $Profiles '  캐시를 정리할 번호 (예: 1 / 1,3 / 0-5)' $false
+            if ($null -ne $t) { Clear-ProfileCache $t }
+        }
+        'd' {
+            $a = $in.Arg
+            if ($a -eq '') {
+                $a = Read-Input '  지울 번호 (예: 2 / 1,3 / P = 예전 prof_ 폴더 전부)'
+                if ($null -eq $a) { return }
+                $a = $a.Trim()
+                if ($a -eq '') { return }
+            }
+            if ((Convert-Jamo $a) -ieq 'p') {
+                $t = @($All | Where-Object { Test-OldProfile $_ })
+                if ($t.Count -eq 0) { Add-Notice '예전 prof_ 폴더가 없어요.' 'DarkGray'; return }
+                Remove-Profiles $t
+                return
+            }
+            $t = Select-Targets $a $Profiles '' $false
+            if ($null -ne $t) { Remove-Profiles $t }
+        }
         default { Add-Notice ('모르는 명령이에요: ' + $Raw.Trim() + '   (? = 도움말)') 'Yellow' }
     }
 }
@@ -1126,9 +1659,13 @@ function Start-Menu {
     while ($true) {
         $all = @(Get-Profiles)
         $view = @(Get-ViewList $all)
-        $map = Get-RunningMap
+        $procs = Get-DiscordProcesses
+        $map = $null
+        if ($null -ne $procs) { $map = ConvertTo-RunningMap $procs }
+        $State.Run = Get-RunInfo $procs $map
         Show-Menu $view $all $map
-        $raw = Read-Input '  선택'
+        Export-SizeCache
+        $raw = Read-Input '  선택 (? = 도움말)'
         if ($null -eq $raw) { exit 0 }
         try {
             Invoke-MenuInput $raw $view $all $map
@@ -1138,17 +1675,19 @@ function Start-Menu {
     }
 }
 
-# 바로 가기 모드: 실행기.bat 이름1 이름2 ... / --group / 0
+# 바로 가기 모드: 실행기.bat 이름1 이름2 ... / --group / 0 / --boot (윈도우 시작 때)
 function Start-FromArgs([string]$Text) {
     $profiles = @(Get-Profiles)
     $targets = New-Object 'System.Collections.Generic.List[object]'
     $keys = New-Object 'System.Collections.Generic.List[string]'
     $unknown = New-Object 'System.Collections.Generic.List[string]'
+    $boot = $false
     foreach ($m in [regex]::Matches($Text, '"([^"]*)"|(\S+)')) {
         $tok = $m.Groups[2].Value
         if ($m.Groups[1].Success) { $tok = $m.Groups[1].Value }
         $tok = $tok.Trim()
         if ($tok -eq '') { continue }
+        if ($tok -ieq '--boot') { $boot = $true; continue }
         if ($tok -ieq '--group' -or $tok -ieq '/group') {
             $found = @(Get-GroupTargets $profiles)
         }
@@ -1164,11 +1703,33 @@ function Start-FromArgs([string]$Text) {
         if ($unknown.Count -gt 0) { Out-Line ('  이런 프로필이 없어요: ' + ($unknown -join ', ')) 'Yellow' }
         else { Out-Line '  켤 프로필이 없어요.' 'Yellow' }
         Out-Line ('  프로필 폴더: ' + $ProfileRoot) 'DarkGray'
+        Out-Line '  프로필 이름을 바꿨다면 메뉴에서 S 번호 로 바로 가기를 다시 만들어 주세요.' 'DarkGray'
         Out-Line ''
         Wait-Enter '  Enter를 누르면 메뉴를 열어요 '
         return
     }
+    if ($boot) {
+        # 윈도우가 막 켜졌을 때는 디스크와 네트워크가 바빠서, 조금 기다렸다가 넉넉한 시간으로 켜요
+        Out-Line ''
+        Out-Line '  윈도우 시작 때 켜기: 10초 뒤에 시작해요. (지금 아무 키 = 바로 시작)' 'DarkGray'
+        Clear-Keys
+        $end = (Get-Date).AddSeconds(10)
+        while ((Get-Date) -lt $end -and -not (Test-Key)) { Start-Sleep -Milliseconds 200 }
+        Clear-Keys
+        $WaitSeconds = [Math]::Max($WaitSeconds, 60)
+        $ReadySeconds = [Math]::Max($ReadySeconds, 120)
+    }
     Invoke-LaunchAndFinish $targets.ToArray() $true
+}
+
+
+# ========================== 시작할 때 확인 ===========================
+
+# 압축 파일을 풀지 않고 탐색기에서 바로 실행하면 임시 폴더에서 돌아가요 (바로 가기가 금방 깨져요)
+function Test-InTemp {
+    if (-not $SelfPath) { return $false }
+    $tmp = Get-FullPath ([IO.Path]::GetTempPath())
+    return (Get-FullPath $SelfPath).StartsWith($tmp + '\', [StringComparison]::OrdinalIgnoreCase)
 }
 
 
@@ -1180,14 +1741,16 @@ try {
         Out-Line '  디스코드를 찾지 못했어요.' 'Red'
         Out-Line ('  찾아본 곳: ' + $DiscordDir)
         Out-Line '  디스코드(일반 버전)가 설치되어 있는지 확인해 주세요.'
-        Out-Line '  다른 곳에 설치했다면 이 파일 위쪽 설정의 $DiscordDir 줄을 고쳐 주세요.'
+        Out-Line '  다른 곳에 설치했다면 이 파일을 메모장으로 열고, 위쪽 설정의 $DiscordDir 줄을 고쳐 주세요.'
         Out-Line ''
         exit 1
     }
-    [void][IO.Directory]::CreateDirectory($ProfileRoot)
-    $RootFull = [IO.Path]::GetFullPath($ProfileRoot).TrimEnd('\', '/')
-    $MainFull = [IO.Path]::GetFullPath($MainDataDir).TrimEnd('\', '/')
+    $MainFull = Get-FullPath $MainDataDir
+    $State.InTemp = Test-InTemp
     $argText = ([string]$env:MDL_ARGS).Trim()
+    [void][IO.Directory]::CreateDirectory($ProfileRoot)
+    $RootFull = Get-FullPath $ProfileRoot
+    Import-SizeCache
     if ($argText -ne '') { Start-FromArgs $argText }
     Start-Menu
     exit 0
