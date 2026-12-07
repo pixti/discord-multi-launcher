@@ -1,5 +1,8 @@
 # Discord Multi Launcher
 
+<img width="977" height="664" alt="image" src="https://github.com/user-attachments/assets/f1d533b2-c053-454d-b0c8-70e6ce46c385" />
+
+
 > 이제 디스코드를 여러 개 켜서, 여러 통화방과 서버에 동시에 편하게 접속해 보세요.  
 > Windows 10 / 11
 
