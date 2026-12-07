@@ -1,10 +1,11 @@
-# Discord Multi Launcher
+# Discord Multi Launcher v1.1
 
 <img width="977" height="664" alt="image" src="https://github.com/user-attachments/assets/f1d533b2-c053-454d-b0c8-70e6ce46c385" />
 
 
-> 이제 디스코드를 여러 개 켜서, 여러 통화방과 서버에 동시에 편하게 접속해 보세요.  
-> Windows 10 / 11
+> 이제 pc에서 Discord를 여러 개 켜서, 여러 통화방과 여러 서버에 동시에 접속해 보세요.
+> 한 계정 여러 서버, 여러 계정 한 서버 접속이 가능해요.
+
 
 **[⬇ 최신 버전 다운로드 (Releases)](../../releases/latest)**
 
@@ -144,6 +145,6 @@ v1.0에서 보고된 **화면 공유 안정성**을 보강했어요.
 
 ## 요구 사항
 
-- OS : Windows 10 / 11
+- 지원하는 OS : Windows 10 / 11
 - 공식 디스코드 PC 클라이언트 설치 필요
 - 추가적인 설치 불필요 (Windows 기본 PowerShell 5.1 사용)
