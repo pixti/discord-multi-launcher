@@ -3,9 +3,7 @@
 <img width="977" height="664" alt="image" src="https://github.com/user-attachments/assets/f1d533b2-c053-454d-b0c8-70e6ce46c385" />
 
 
-> 이제 pc에서 Discord를 여러 개 켜서, 여러 통화방과 여러 서버에 동시에 접속해 보세요.
-> 한 계정 여러 서버, 여러 계정 한 서버 접속이 가능해요.
-
+> Now you can run multiple instances of Discord on a single PC and connect to different voice channels and servers at the same time.
 
 **[⬇ 최신 버전 다운로드 (Releases)](../../releases/latest)**
 
