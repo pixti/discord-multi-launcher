@@ -1,5 +1,6 @@
 # Discord Multi Launcher v1.2
 
+<img width="1113" height="626" alt="Discord Multi Launcher v1.2" src="docs/screenshot.png" />
 
 > Now you can run multiple instances of Discord on a single PC and connect to different voice channels and servers at the same time.
 
