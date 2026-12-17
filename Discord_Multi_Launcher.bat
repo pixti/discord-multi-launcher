@@ -11,8 +11,10 @@ exit /b
 # =====================================================================
 #  Discord Multi Launcher v1.2   made by 히나냥
 #
-#  - 클래식 디스코드와 새 디스코드 Phoenix 를 둘 다 지원해요.
-#      디스코드 설정에서 'Phoenix로 전환'을 켜면 실행기도 알아서 Phoenix 로 켜요. (설정의 $Engine)
+#  - 원래 디스코드(Electron)와 새 디스코드 Phoenix 를 둘 다 지원해요.
+#      목록의 '클라이언트' 칸에 프로필마다 어느 쪽인지 보여 주고, E 번호 로 프로필마다 고를 수 있어요.
+#      고르지 않은 프로필(자동)과 기본 디스코드는 디스코드 설정('Phoenix로 전환')을 따라가요. (설정의 $Engine)
+#      Electron 데이터는 프로필\discord, Phoenix 데이터는 프로필\phoenix 에 따로 있어서 바꿔도 안 지워져요.
 #      Phoenix 는 프로필마다 phoenix\data, phoenix\roaming 폴더에 따로 저장하고,
 #      로그인 정보도 Windows 공용 저장소 대신 프로필 폴더 안에 (이 PC 사용자만 풀 수 있게 암호화해서) 따로 둬요.
 #
@@ -38,7 +40,8 @@ $WaitSeconds  = 25    # 디코가 떴는지 확인하며 기다리는 최대 시
 $StableMode   = $true # 화면 공유 안정 모드 ($false = 끄기). 메모리와 CPU를 조금 더 쓰는 대신 가려진 창도 느려지지 않아요
 $ReadySeconds = 60    # 여러 개를 켤 때, 앞의 디코가 다 뜨기(업데이트 확인 포함)를 기다리는 최대 시간(초)
 $LaunchGap    = 3     # 앞의 디코가 다 뜬 뒤, 다음 디코를 켜기 전에 쉬는 시간(초)
-$Engine       = 'auto' # 'auto' = 디스코드 설정을 따라요, 'phoenix' = 항상 Phoenix, 'classic' = 항상 클래식
+$Engine       = 'auto' # 기본 클라이언트: 'auto' = 디스코드 설정을 따라요, 'phoenix' = Phoenix, 'electron' = Electron
+                       # (E 번호 로 따로 고른 프로필은 고른 걸로 켜요)
 # ---------------------------------------------------------------------
 
 $ErrorActionPreference = 'Stop'
@@ -58,7 +61,7 @@ $SelfPath    = [string]$env:MDL_SELF
 $RootFull    = ''
 $MainFull    = ''
 $State       = @{ Notice = (New-Object 'System.Collections.Generic.List[object]'); Lock = $null; ShowOld = $false; Sizes = @{}; SizesDirty = $false; InTemp = $false
-                  Run = @{ Stale = @{}; Plain = @{} }; Phoenix = $false }
+                  Run = @{ Stale = @{}; Plain = @{}; Phoenix = @{} }; Phoenix = $false; HasPhoenix = $false; HasElectron = $true }
 # Phoenix (Rust로 새로 만든 디스코드)
 #  - 설치: 디스코드 폴더의 phoenix-버전 폴더. 'Phoenix로 전환' 여부는 launcher_settings.toml 에 남아요
 #  - 기본 디스코드 데이터: %LOCALAPPDATA%\Discord-PhoenixData, 계정 목록과 설정: %APPDATA%\discord\phoenix
@@ -272,23 +275,29 @@ function Get-InfoPath($P) {
     return (Join-Path $P.Dir $InfoName)
 }
 
+# client = 'phoenix' / 'electron' (프로필마다 고른 클라이언트). 없으면 자동 (디스코드 설정을 따라가요)
 function Read-Info([string]$Path) {
-    $info = @{ Memo = ''; Group = $null }
+    $info = @{ Memo = ''; Group = $null; Client = '' }
     if (Test-Path -LiteralPath $Path) {
         try {
             $j = [IO.File]::ReadAllText($Path, [Text.Encoding]::UTF8) | ConvertFrom-Json
             if ($null -ne $j.memo)  { $info.Memo  = [string]$j.memo }
             if ($null -ne $j.group) { $info.Group = ($j.group -eq $true) }
+            if (@('phoenix', 'electron') -contains [string]$j.client) { $info.Client = ([string]$j.client).ToLowerInvariant() }
         } catch { }
     }
     return $info
 }
 
 # 파일 이름의 group 은 v1.0 호환을 위해 그대로 써요 (화면에서는 '즐겨찾기')
-function Save-Info($P, [string]$Memo, [bool]$Group) {
+# $Client 를 안 주면 원래 고른 클라이언트를 그대로 둬요
+function Save-Info($P, [string]$Memo, [bool]$Group, $Client = $null) {
     $path = Get-InfoPath $P
     [void][IO.Directory]::CreateDirectory([IO.Path]::GetDirectoryName($path))
-    $json = [pscustomobject]@{ memo = $Memo; group = $Group } | ConvertTo-Json -Compress
+    if ($null -eq $Client) { $Client = [string]$P.Client }
+    $o = [ordered]@{ memo = $Memo; group = $Group }
+    if ($Client) { $o.client = $Client }
+    $json = [pscustomobject]$o | ConvertTo-Json -Compress
     [IO.File]::WriteAllText($path, $json, (New-Object System.Text.UTF8Encoding($false)))
 }
 
@@ -331,7 +340,9 @@ function Get-NaturalKey([string]$Name) {
 
 # 0번 = 기본 디스코드, 1번부터 = 프로필 폴더 안의 폴더들 (이름순, sub2 < sub10)
 #  Dir     = 프로필 폴더 (용량, 폴더 열기 기준. 기본 디스코드는 지금 쓰는 클라이언트의 데이터 폴더)
-#  DataDir = 클래식 디코 데이터,  PhxData / PhxRoam = Phoenix 데이터 / 계정 목록과 설정
+#  DataDir = 클래식(Electron) 디코 데이터,  PhxData / PhxRoam = Phoenix 데이터 / 계정 목록과 설정
+#  Client  = 프로필마다 고른 클라이언트 ('' = 자동),  UsePhoenix = 실제로 Phoenix 로 켤지
+#  기본 디스코드는 디스코드 자체 설정(디코 설정 > Phoenix)을 따라가요
 function Get-Profiles {
     $mi = Read-Info $MainInfo
     $mainDir = $MainDataDir
@@ -340,9 +351,10 @@ function Get-Profiles {
         Key = $MainKey; Name = '기본 디스코드'; IsMain = $true
         Dir = $mainDir; DataDir = $MainDataDir
         PhxData = $PhxMainData; PhxRoam = $PhxMainRoam
+        Client = ''; UsePhoenix = [bool]$State.Phoenix
         Memo = $mi.Memo; Group = ($mi.Group -ne $false)
         HasData = ((Test-Path -LiteralPath $MainDataDir) -or (Test-Path -LiteralPath $PhxMainData))
-        PhxNew = -not (Test-Path -LiteralPath $PhxMainData)
+        PhxNew = -not (Test-Path -LiteralPath $PhxMainData); ElNew = -not (Test-Path -LiteralPath $MainDataDir)
         Created = $null; LastUsed = (Get-LastUsedAny $MainDataDir $PhxMainData)
     }
     if (-not (Test-Path -LiteralPath $ProfileRoot)) { return }
@@ -366,8 +378,9 @@ function Get-Profiles {
             Key = $d.Name.ToLowerInvariant(); Name = $d.Name; IsMain = $false
             Dir = $d.FullName; DataDir = $data
             PhxData = $phxData; PhxRoam = (Join-Path $phx 'roaming')
+            Client = $info.Client; UsePhoenix = (Resolve-UsePhoenix $info.Client)
             Memo = $info.Memo; Group = $group
-            HasData = $has; PhxNew = -not $phxHas
+            HasData = $has; PhxNew = -not $phxHas; ElNew = -not (Test-Path -LiteralPath $data)
             Created = $d.CreationTime; LastUsed = $last
             SortKey = $o + (Get-NaturalKey $d.Name)
         }
@@ -419,17 +432,47 @@ function Get-PhoenixDirs {
         Sort-Object -Descending -Property @{ Expression = { Get-VersionKey $_.Name } }
 }
 
-# Phoenix 로 켤지: 디스코드 설정에서 'Phoenix로 전환'을 켜면 launcher_settings.toml 에 distribution = "phoenix" 가 남아요
-function Test-PhoenixSelected {
-    if ($Engine -ieq 'classic') { return $false }
-    if (@(Get-PhoenixDirs).Count -eq 0) { return $false }
-    if ($Engine -ieq 'phoenix') { return $true }
+# 디스코드 자체 설정: 'Phoenix로 전환'을 켜면 launcher_settings.toml 에 distribution = "phoenix" 가 남아요
+function Test-DiscordSetPhoenix {
     try {
         if (Test-Path -LiteralPath $PhxSettings) {
             return ([IO.File]::ReadAllText($PhxSettings) -match '(?m)^\s*distribution\s*=\s*"phoenix"')
         }
     } catch { }
     return $false
+}
+
+# 기본 클라이언트 (기본 디스코드와 '자동'으로 둔 프로필): 설정의 $Engine, 'auto' 면 디스코드 설정을 따라가요
+function Test-PhoenixSelected {
+    if ($Engine -ieq 'classic' -or $Engine -ieq 'electron') { return $false }
+    if (@(Get-PhoenixDirs).Count -eq 0) { return $false }
+    if ($Engine -ieq 'phoenix') { return $true }
+    return (Test-DiscordSetPhoenix)
+}
+
+# 화면을 새로 그릴 때마다 한 번: 설치된 클라이언트와 기본 클라이언트 확인
+function Update-ClientState {
+    $State.HasPhoenix  = (@(Get-PhoenixDirs).Count -gt 0)
+    $State.HasElectron = (Test-Path -LiteralPath $UpdateExe) -or (@(Get-AppDirs).Count -gt 0)
+    $State.Phoenix     = Test-PhoenixSelected
+}
+
+# 프로필마다 고른 클라이언트 -> 실제로 Phoenix 로 켤지 (고른 쪽이 설치돼 있지 않으면 다른 쪽으로)
+function Resolve-UsePhoenix([string]$Client) {
+    if ($Client -eq 'phoenix')  { return [bool]$State.HasPhoenix }
+    if ($Client -eq 'electron') { return (-not $State.HasElectron -and [bool]$State.HasPhoenix) }
+    return [bool]$State.Phoenix
+}
+
+function Get-ClientName([bool]$IsPhoenix) {
+    if ($IsPhoenix) { return 'Phoenix' }
+    return 'Electron'
+}
+
+# 조사까지 붙여서: 'Phoenix 로' / 'Electron 으로' (피닉스 / 일렉트론 받침에 맞춰요)
+function Get-ClientRo([bool]$IsPhoenix) {
+    if ($IsPhoenix) { return 'Phoenix 로' }
+    return 'Electron 으로'
 }
 
 # 켤 Phoenix 폴더: 디스코드 업데이터가 고른 버전(install-state)이 먼저, 없으면 가장 새 버전
@@ -448,9 +491,10 @@ function Get-PhoenixApp {
     return $dirs[0]
 }
 
-# 지금 쓰는 클라이언트(클래식 / Phoenix)의 설치 폴더
-function Get-CurrentApp {
-    if ($State.Phoenix) { return (Get-PhoenixApp) }
+# 클라이언트(Electron / Phoenix)의 지금 켤 설치 폴더. 인자를 안 주면 기본 클라이언트
+function Get-CurrentApp($IsPhoenix = $null) {
+    if ($null -eq $IsPhoenix) { $IsPhoenix = $State.Phoenix }
+    if ($IsPhoenix) { return (Get-PhoenixApp) }
     return (@(Get-AppDirs) | Select-Object -First 1)
 }
 
@@ -548,9 +592,9 @@ function Test-FileLocked([string]$Path) {
 # 프로세스 정보를 못 읽었을 때 쓰는 대체 확인 + '다 떴는지' 확인 (잠금 파일)
 #  클래식 = 로컬 저장소(Local Storage) 잠금,  Phoenix = logs\discord-desktop.lock
 function Test-DataLocked($P) {
-    if ($State.Phoenix -and $P.PhxData) {
+    if ($P.PhxData) {
+        # 고른 클라이언트와 다른 쪽으로 켜져 있을 수도 있어서 둘 다 봐요
         if (Test-FileLocked (Join-Path $P.PhxData $PhxLockRel)) { return $true }
-        # 클래식으로 켜져 있는 경우도 있어서 아래도 봐요
     }
     foreach ($base in @($P.DataDir, $P.Dir)) {
         if (Test-FileLocked (Join-Path (Join-Path (Join-Path $base 'Local Storage') 'leveldb') 'LOCK')) { return $true }
@@ -564,26 +608,32 @@ function Test-Running($P, $Map) {
 }
 
 # 켜져 있는 디코 상태 살피기
+#  Phoenix = 켜져 있는 디코가 Phoenix 인지 ($true) Electron 인지 ($false). 목록의 '클라이언트' 칸에 보여 줘요
 #  Stale = 디스코드가 업데이트돼서 더 새 app-* / phoenix-* 폴더가 있는데, 옛 폴더의 Discord.exe 로 돌고 있는 것
 #          (모듈 폴더가 버전마다 따로라서, 버전이 섞이면 화면 공유/음성이 불안정해질 수 있어요)
-#          클래식 <-> Phoenix 로 전환했는데 전환 전 클라이언트로 켜져 있는 것도 여기에 들어가요
-#  Plain = 안정 모드 옵션 없이 켜진 것 (윈도우 시작 때 자동 실행된 기본 디스코드, 예전 실행기로 켠 것 등)
+#  Plain = 안정 모드 옵션 없이 켜진 Electron (윈도우 시작 때 자동 실행된 기본 디스코드, 예전 실행기로 켠 것 등)
 #          Phoenix 는 크로미움이 아니라서 안정 모드 옵션이 필요 없어요
 function Get-RunInfo($Procs, $Map) {
-    $info = @{ Stale = @{}; Plain = @{} }
+    $info = @{ Stale = @{}; Plain = @{}; Phoenix = @{} }
     if ($null -eq $Procs -or $null -eq $Map) { return $info }
-    $latest = Get-CurrentApp
-    $latestDir = ''
-    if ($null -ne $latest) { $latestDir = Get-FullPath $latest.FullName }
+    $latestDir = @{}
+    foreach ($isPhx in @($true, $false)) {
+        $app = Get-CurrentApp $isPhx
+        $latestDir[$isPhx] = ''
+        if ($null -ne $app) { $latestDir[$isPhx] = Get-FullPath $app.FullName }
+    }
     $byId = @{}
     foreach ($pr in $Procs) { $byId[[int]$pr.ProcessId] = $pr }
     foreach ($k in @($Map.Keys)) {
         foreach ($id in $Map[$k]) {
             $pr = $byId[[int]$id]
             if ($null -eq $pr) { continue }
+            $isPhx = [bool](Test-PhoenixProcess $pr)
+            $info.Phoenix[$k] = $isPhx
             $exe = [string]$pr.ExecutablePath
-            if ($latestDir -and $exe -and ((Get-FullPath ([IO.Path]::GetDirectoryName($exe))) -ine $latestDir)) { $info.Stale[$k] = $true }
-            if ($StableMode -and -not (Test-PhoenixProcess $pr) -and
+            $want = $latestDir[$isPhx]
+            if ($want -and $exe -and ((Get-FullPath ([IO.Path]::GetDirectoryName($exe))) -ine $want)) { $info.Stale[$k] = $true }
+            if ($StableMode -and -not $isPhx -and
                 ([string]$pr.CommandLine).IndexOf($StableMark, [StringComparison]::OrdinalIgnoreCase) -lt 0) { $info.Plain[$k] = $true }
         }
     }
@@ -649,7 +699,8 @@ function Start-PhoenixProcess($P) {
 }
 
 function Start-DiscordProcess($P) {
-    if ($State.Phoenix) { Start-PhoenixProcess $P; return }
+    if ($P.UsePhoenix) { Start-PhoenixProcess $P; return }
+    # Electron: 디스코드가 Phoenix 로 설정돼 있어도 Update.exe 로 켜면 Electron 으로 떠요 (설정 파일도 안 바뀌어요)
     $inner = ''
     if ($P.IsMain) {
         [Environment]::SetEnvironmentVariable('DISCORD_USER_DATA_DIR', $null, 'Process')
@@ -762,16 +813,19 @@ function Invoke-Launch($Targets) {
             for ($j = $n + 1; $j -lt $list.Count; $j++) { if (-not (Test-Running $list[$j] $map)) { $more = $true; break } }
             Out-Text '  > ' 'Cyan'
             Out-Text $label 'White'
-            Out-Line ' 켜는 중...'
-            if (-not $p.IsMain -and $State.Phoenix -and $p.PhxNew) {
-                if ($p.HasData) { Out-Line '    Phoenix 로 처음 켜는 프로필이에요. 클래식의 로그인은 안 이어져서, 쓸 계정으로 한 번만 다시 로그인해 주세요.' 'Yellow' }
+            Out-Text ' 켜는 중... '
+            if ($p.UsePhoenix) { Out-Line '(Phoenix)' 'Magenta' } else { Out-Line '(Electron)' 'Cyan' }
+            if (-not $p.IsMain -and $p.UsePhoenix -and $p.PhxNew) {
+                if ($p.HasData) { Out-Line '    Phoenix 로 처음 켜는 프로필이에요. Electron 의 로그인은 안 이어져서, 쓸 계정으로 한 번만 다시 로그인해 주세요.' 'Yellow' }
                 else { Out-Line '    처음 켜는 프로필이에요. 쓸 계정으로 한 번만 로그인하면 다음부터 자동 로그인돼요.' 'Yellow' }
                 Out-Line '    Phoenix 는 브라우저(웹 디코)에 로그인된 계정으로 자동 로그인할 수 있어요.' 'Yellow'
                 Out-Line '    다른 계정으로 들어가졌다면 그 창에서 로그아웃하고 쓸 계정으로 다시 로그인하세요. (다른 디코는 그대로예요)' 'DarkGray'
-            } elseif (-not $p.IsMain -and -not $p.HasData) {
-                Out-Line '    처음 켜는 프로필이에요. 쓸 계정으로 한 번만 로그인하면 다음부터 자동 로그인돼요.' 'Yellow'
+            } elseif (-not $p.IsMain -and -not $p.UsePhoenix -and $p.ElNew) {
+                if ($p.HasData) { Out-Line '    Electron 으로 처음 켜는 프로필이에요. Phoenix 의 로그인은 안 이어져서, 쓸 계정으로 한 번만 다시 로그인해 주세요.' 'Yellow' }
+                else { Out-Line '    처음 켜는 프로필이에요. 쓸 계정으로 한 번만 로그인하면 다음부터 자동 로그인돼요.' 'Yellow' }
             }
             Wait-UpdaterIdle
+            $setPhx = $p.UsePhoenix -and (Test-DiscordSetPhoenix)
             try {
                 Start-DiscordProcess $p
             } catch {
@@ -780,10 +834,10 @@ function Invoke-Launch($Targets) {
                 continue
             }
             $started = Wait-ForStart $p $WaitSeconds
-            if ($State.Phoenix -and -not (Test-PhoenixSelected)) {
-                # Phoenix 가 스스로 클래식으로 되돌린 경우 (위의 Reset-PhoenixBootState 설명 참고)
-                $State.Phoenix = $false
-                Out-Line '    ! Phoenix 가 제대로 켜지지 못해서 디스코드가 클래식으로 바뀌었어요.' 'Yellow'
+            if ($setPhx -and -not (Test-DiscordSetPhoenix)) {
+                # Phoenix 가 스스로 디스코드 설정을 Electron 으로 되돌린 경우 (위의 Reset-PhoenixBootState 설명 참고)
+                Update-ClientState
+                Out-Line '    ! Phoenix 가 제대로 켜지지 못해서 디스코드 설정이 Electron 으로 바뀌었어요.' 'Yellow'
                 Out-Line '      다시 쓰려면 디코 설정 > Phoenix 에서 다시 전환해 주세요.' 'Yellow'
             }
             if ($started) {
@@ -987,6 +1041,40 @@ function Switch-Group($Targets, $Profiles) {
         if ($new) { Add-Notice ('즐겨찾기에 넣었어요: ' + (Get-Label $p) + '  (이제 A 로 같이 켜져요)') 'Green' }
         elseif ($p.IsMain) { Add-Notice ('즐겨찾기에서 뺐어요: ' + (Get-Label $p) + '  (A 로 켤 때 빠져요)') 'DarkGray' }
         else { Add-Notice ('즐겨찾기에서 뺐어요: ' + (Get-Label $p) + '  (L 전체 목록에서 다시 넣을 수 있어요)') 'DarkGray' }
+    }
+}
+
+# 클라이언트 고르는 글자: P = Phoenix, E = Electron, A = 자동. 모르면 $null
+function ConvertTo-ClientChoice([string]$Text) {
+    $t = (Convert-Jamo $Text.Trim()).ToLowerInvariant()
+    if (@('p', 'phoenix', '피닉스') -contains $t) { return 'phoenix' }
+    if (@('e', 'electron', '일렉트론', 'c', 'classic', '클래식') -contains $t) { return 'electron' }
+    if (@('a', 'auto', '자동') -contains $t) { return '' }
+    return $null
+}
+
+# E 번호 [P/E/A]: 프로필마다 클라이언트 고르기. 다음에 켤 때부터 바뀌어요
+function Set-ProfileClient($Targets, $Choice, $Map) {
+    foreach ($p in $Targets) {
+        $label = Get-Label $p
+        if ($p.IsMain) {
+            Add-Notice ('기본 디스코드는 디스코드 설정을 따라가요 (지금 ' + (Get-ClientName $p.UsePhoenix) + '). 바꾸려면 디코 설정 > Phoenix 에서 전환하세요.') 'Yellow'
+            continue
+        }
+        if ($Choice -eq 'phoenix' -and -not $State.HasPhoenix) {
+            Add-Notice ($label + ': 이 PC 에 Phoenix 가 설치돼 있지 않아요. 디코 설정에서 Phoenix 로 한 번 전환하면 설치돼요.') 'Yellow'
+            continue
+        }
+        Save-Info $p $p.Memo $p.Group $Choice
+        $newPhx = Resolve-UsePhoenix $Choice
+        $ro = Get-ClientRo $newPhx
+        if ($Choice -eq '') { Add-Notice ($label + ': 자동으로 바꿨어요. 디스코드 설정을 따라 ' + $ro + ' 켜요.') 'Green' }
+        else { Add-Notice ($label + ': ' + $ro + ' 켜도록 바꿨어요.') 'Green' }
+        if ($null -ne $Map -and $Map.ContainsKey($p.Key) -and $State.Run.Phoenix.ContainsKey($p.Key) -and $State.Run.Phoenix[$p.Key] -ne $newPhx) {
+            Add-Notice ('  지금은 ' + (Get-ClientRo $State.Run.Phoenix[$p.Key]) + ' 켜져 있어요. X 번호 로 끄고 다시 켜면 바뀌어요.') 'DarkGray'
+        } elseif (($newPhx -and $p.PhxNew) -or (-not $newPhx -and $p.ElNew)) {
+            Add-Notice ('  ' + $ro + '는 처음이라 켤 때 한 번 로그인해야 해요. 다른 쪽 로그인은 그대로 남아 있어요.') 'DarkGray'
+        }
     }
 }
 
@@ -1297,11 +1385,23 @@ function Show-Info($P, $Map) {
     $grp = '아니요'
     if ($P.Group) { $grp = '예 (* 표시, A 로 같이 켜져요)' }
     Show-Field '경로' $P.Dir
-    if ($State.Phoenix -and -not $P.IsMain) { Show-Field 'Phoenix' (Split-Path -Parent $P.PhxData) }
+    Show-Field '클라이언트' (Get-ClientText $P)
+    if (-not $P.IsMain) {
+        $saved = @()
+        if (-not $P.ElNew) { $saved += 'Electron' }
+        if (-not $P.PhxNew) { $saved += 'Phoenix' }
+        if ($saved.Count -gt 0) { Show-Field '데이터' (($saved -join ', ') + '  (따로 저장돼요. 클라이언트를 바꿔도 지워지지 않아요)') }
+    }
     Show-Field '상태' $status
     if (Test-Running $P $Map) {
-        if ($State.Run.Stale.ContainsKey($P.Key)) { Show-Field '버전' '옛 버전(또는 전환 전 클라이언트)으로 켜져 있어요. X 로 끄고 다시 켜 주세요.' }
-        if ($StableMode -and -not $State.Phoenix) {
+        if ($State.Run.Phoenix.ContainsKey($P.Key)) {
+            $runPhx = $State.Run.Phoenix[$P.Key]
+            $txt = Get-ClientName $runPhx
+            if ($runPhx -ne $P.UsePhoenix) { $txt = (Get-ClientRo $runPhx) + ' 켜져 있어요. 고른 건 ' + (Get-ClientName $P.UsePhoenix) + ' 이라서, X 로 끄고 다시 켜면 바뀌어요.' }
+            Show-Field '켜진 것' $txt
+        }
+        if ($State.Run.Stale.ContainsKey($P.Key)) { Show-Field '버전' '옛 버전으로 켜져 있어요. X 로 끄고 다시 켜면 새 버전으로 켜져요.' }
+        if ($StableMode -and $State.Run.Phoenix.ContainsKey($P.Key) -and -not $State.Run.Phoenix[$P.Key]) {
             if ($State.Run.Plain.ContainsKey($P.Key)) { Show-Field '안정 모드' '빠져 있어요. 화면 공유를 한다면 X 로 끄고 여기서 다시 켜 주세요.' }
             else { Show-Field '안정 모드' '켜져 있어요.' }
         }
@@ -1326,8 +1426,18 @@ function Get-DiscordVersionText {
 }
 
 function Get-EngineText {
-    if ($State.Phoenix) { return 'Phoenix' }
-    return '클래식'
+    return (Get-ClientName $State.Phoenix)
+}
+
+# 정보(I)에 보여 줄 클라이언트 설명
+function Get-ClientText($P) {
+    $name = Get-ClientName $P.UsePhoenix
+    if ($P.IsMain) { return ($name + '  (디스코드 설정을 따라가요. 바꾸려면 디코 설정 > Phoenix)') }
+    if ($P.Client -eq '') { return ($name + '  (자동: 디스코드 설정을 따라가요. E 번호 로 고정할 수 있어요)') }
+    if ((Get-ClientName $P.UsePhoenix).ToLowerInvariant() -ne $P.Client) {
+        return ($name + '  (' + (Get-ClientName ($P.Client -eq 'phoenix')) + ' 를 골랐는데 설치돼 있지 않아서 대신 써요)')
+    }
+    return ($name + '  (직접 골랐어요. E 번호 로 바꿀 수 있어요)')
 }
 
 
@@ -1408,7 +1518,8 @@ function Show-HelpCommands {
     Write-HelpRow 'R 번호' '이름 바꾸기 (바로 가기도 같이)' '예) R 1'
     Write-HelpRow 'S 번호' '바탕화면 바로 가기 만들기' 'S A = 즐겨찾기 전부 켜기'
     Write-HelpRow 'S B' '윈도우 시작 때 즐겨찾기 켜기 (켜고 끄기)'
-    Write-HelpRow 'I 번호' '자세한 정보 (경로, 만든 날짜, 용량)'
+    Write-HelpRow 'I 번호' '자세한 정보 (경로, 클라이언트, 용량)'
+    Write-HelpRow 'E 번호' 'Phoenix / Electron 바꾸기' '예) E 2 P   E 1,3 E   E 2 A = 자동'
     Write-HelpRow 'C 번호' '캐시 정리 (로그인은 그대로, 용량만 줄어요)'
     Write-HelpRow 'D 번호' '프로필 삭제 (휴지통으로)' 'D P = 예전 prof_ 폴더 전부'
     Write-HelpRow 'O' '프로필 폴더 열기' 'O 번호 = 그 프로필 폴더'
@@ -1430,9 +1541,10 @@ function Show-HelpFaq {
     Out-Rich '     다음 쪽 {4 화면 공유 안정성} 을 봐 주세요.'
     Write-HelpQ '디스코드가 업데이트되면 다시 설정해야 하나요?'
     Out-Rich '     아니요. 모든 프로필이 새 버전으로 켜지고, 로그인과 설정도 그대로예요.'
-    Write-HelpQ '새 디스코드 Phoenix 도 되나요?'
-    Out-Rich '     네. 디코에서 Phoenix로 전환하면 실행기도 따라가요. 프로필마다 처음 한 번 다시 로그인해요.'
-    Out-Rich '     브라우저 계정으로 자동 로그인되면, 그 창에서 로그아웃하고 쓸 계정으로 로그인하세요.'
+    Write-HelpQ '새 디스코드 Phoenix 도 되나요? 프로필마다 다르게 쓸 수 있나요?'
+    Out-Rich '     네. 목록의 {클라이언트} 칸에 보여요. {E 번호} 로 프로필마다 Phoenix / Electron 을 골라요.'
+    Out-Rich '     둘은 데이터가 따로라서 처음 한 번씩 로그인해요. Phoenix 가 브라우저 계정으로 자동'
+    Out-Rich '     로그인되면, 그 창에서 로그아웃하고 쓸 계정으로 로그인하세요. (다른 디코는 그대로)'
     Write-HelpQ '용량이 너무 커요.'
     Out-Rich '     {C 번호} 로 캐시를 정리하거나, 안 쓰는 프로필은 {D 번호} 로 지우세요.'
     Out-Rich '     예전 실행기가 만든 prof_ 폴더는 {D P} 로 한 번에 지울 수 있어요.'
@@ -1457,9 +1569,8 @@ function Show-HelpStream {
     Write-HelpTitle '이 실행기가 알아서 해 주는 것'
     $mode = '켜짐'
     if (-not $StableMode) { $mode = '꺼짐 (파일 위쪽 설정의 $StableMode)' }
-    if ($State.Phoenix) { $mode = 'Phoenix 는 필요 없음' }
     Out-Rich ('    - 안정 모드 [' + $mode + ']')
-    Out-Rich '      클래식 디코 창을 최소화하거나 가려도 화면 공유와 영상이 느려지지 않게 켜요.'
+    Out-Rich '      Electron 디코 창을 최소화하거나 가려도 화면 공유와 영상이 느려지지 않게 켜요.'
     Out-Rich '      (Phoenix 는 크로미움이 아니라서 이 옵션이 없어도 돼요)'
     Out-Rich '    - 여러 개를 켤 때 하나씩 차례로'
     Out-Rich '      디코들은 같은 설치 폴더를 같이 써서, 동시에 켜면 업데이트끼리 꼬일 수 있어요.'
@@ -1564,7 +1675,8 @@ function Write-KeyTable([int]$ConsoleW) {
             @('M n', '메모 쓰기 (한글 가능)'),
             @('R n', '프로필 이름 바꾸기'),
             @('I n', '프로필 정보 확인'),
-            @('O',   '폴더 열기 (O n = n번)')
+            @('O',   '폴더 열기 (O n = n번)'),
+            @('E n', 'Phoenix/Electron 바꾸기')
         ),
         @(
             @('S n', '바탕화면 바로 가기'),
@@ -1620,24 +1732,26 @@ function Show-Menu($Profiles, $All, $Map) {
     # 3칸 표 폭(100칸)에 맞춰 상단/목록 구분선을 칼같이 정렬해요
     $lineW = 100
     if ($cw -lt 104) { $lineW = [Math]::Max(76, $cw - 4) }
-    $memoWidth = [Math]::Max(16, $lineW - 62)
-    $bar = '  ' + ('-' * (62 + $memoWidth))
+    # 목록 칸: 번호 6 / 이름 / 클라이언트 12 / 상태 11 / 마지막 사용 13 / 용량 10 / 메모 (좁은 창에서는 이름 칸을 줄여요)
+    $nameW = 22
+    if ($lineW -lt 96) { $nameW = 16 }
+    $fixedW = 52 + $nameW
+    $memoWidth = [Math]::Max(10, $lineW - $fixedW)
+    $bar = '  ' + ('-' * ($fixedW + $memoWidth))
     Out-Line ''
     Out-Text ('  ' + $AppName + ' ') 'Cyan'
     Out-Text $Version 'DarkCyan'
     Out-Text ('   made by ' + $Author) 'Magenta'
-    Out-Text '      클라이언트: ' 'DarkGray'
-    if ($State.Phoenix) { Out-Text 'Phoenix' 'Magenta' } else { Out-Text '클래식' 'Gray' }
-    if (-not $State.Phoenix) {
-        Out-Text '   안정 모드: ' 'DarkGray'
-        if ($StableMode) { Out-Text '켜짐' 'Green' } else { Out-Text '꺼짐' 'DarkGray' }
-    }
+    Out-Text '      기본 클라이언트: ' 'DarkGray'
+    if ($State.Phoenix) { Out-Text 'Phoenix' 'Magenta' } else { Out-Text 'Electron' 'Cyan' }
+    Out-Text '   안정 모드: ' 'DarkGray'
+    if ($StableMode) { Out-Text '켜짐' 'Green' } else { Out-Text '꺼짐' 'DarkGray' }
     if (Test-Path -LiteralPath (Get-BootLinkPath)) {
         Out-Text '   부팅 켜기: ' 'DarkGray'
         Out-Text '켜짐' 'Green'
     }
     Out-Line ''
-    Out-Line ('  ' + ('=' * (62 + $memoWidth))) 'DarkGray'
+    Out-Line ('  ' + ('=' * ($fixedW + $memoWidth))) 'DarkGray'
     Show-PathRow '디스코드 경로' $DiscordDir ('(' + (Get-DiscordVersionText) + ')')
     Show-PathRow '프로필 폴더' $ProfileRoot ''
     if ($State.Phoenix) { Show-PathRow '기본 데이터' $PhxMainData '' } else { Show-PathRow '기본 데이터' $MainDataDir '' }
@@ -1657,7 +1771,7 @@ function Show-Menu($Profiles, $All, $Map) {
         Out-Line '   A = 전부 켜기,  A -n = 빼고 켜기' 'DarkGray'
     }
     Out-Line $bar 'DarkGray'
-    Out-Line ('  ' + (Format-Cell '번호' 6) + (Format-Cell '이름' 22) + (Format-Cell '상태' 11) + (Format-Cell '마지막 사용' 13) + (Format-Cell '용량' 10) + '메모') 'DarkGray'
+    Out-Line ('  ' + (Format-Cell '번호' 6) + (Format-Cell '이름' $nameW) + (Format-Cell '클라이언트' 12) + (Format-Cell '상태' 11) + (Format-Cell '마지막 사용' 13) + (Format-Cell '용량' 10) + '메모') 'DarkGray'
     Out-Line $bar 'DarkGray'
     for ($i = 0; $i -lt $Profiles.Count; $i++) {
         $p = $Profiles[$i]
@@ -1666,7 +1780,18 @@ function Show-Menu($Profiles, $All, $Map) {
         Out-Text ('  ' + ([string]$i).PadLeft(3) + ' ' + $mark + ' ') 'Gray'
         $nameColor = 'White'
         if (-not $p.Group) { $nameColor = 'DarkGray' } elseif ($p.IsMain) { $nameColor = 'Cyan' }
-        Out-Text ((Format-Cell (Get-Label $p) 20) + '  ') $nameColor
+        Out-Text ((Format-Cell (Get-Label $p) ($nameW - 2)) + '  ') $nameColor
+        # 클라이언트 칸: 켜져 있으면 실제로 켜진 것, 꺼져 있으면 다음에 켤 것. 고른 것과 다르게 켜져 있으면 노란색 + !
+        $cPhx = $p.UsePhoenix
+        $cMark = ''
+        $cColor = 'Cyan'
+        if ($State.Run.Phoenix.ContainsKey($p.Key) -and (Test-Running $p $Map)) {
+            $cPhx = $State.Run.Phoenix[$p.Key]
+            if ($cPhx -ne $p.UsePhoenix) { $cMark = '!' }
+        }
+        if ($cPhx) { $cColor = 'Magenta' }
+        if ($cMark) { $cColor = 'Yellow' }
+        Out-Text ((Format-Cell ((Get-ClientName $cPhx) + $cMark) 10) + '  ') $cColor
         if (Test-Running $p $Map) {
             if ($State.Run.Stale.ContainsKey($p.Key)) { Out-Text ((Format-Cell '옛 버전' 9) + '  ') 'Yellow' }
             else { Out-Text ((Format-Cell '켜짐' 9) + '  ') 'Green' }
@@ -1700,8 +1825,14 @@ function Show-Menu($Profiles, $All, $Map) {
     # 화면 공유 안정성 알림
     $stale = @($All | Where-Object { $State.Run.Stale.ContainsKey($_.Key) } | ForEach-Object { Get-Label $_ })
     if ($stale.Count -gt 0) {
-        Out-Rich ('  ! 디스코드가 업데이트(또는 ' + (Get-EngineText) + ' 로 전환)됐는데 예전 것으로 켜져 있어요: ' + ($stale -join ', ')) 'Yellow'
+        Out-Rich ('  ! 디스코드가 업데이트됐는데 옛 버전으로 켜져 있어요: ' + ($stale -join ', ')) 'Yellow'
         Out-Rich '    버전이 섞이면 화면 공유가 끊길 수 있어요. {X A} 로 모두 끄고 {A} 로 다시 켜 주세요.' 'Yellow' 'White'
+    }
+    $diff = @($All | Where-Object { $State.Run.Phoenix.ContainsKey($_.Key) -and $State.Run.Phoenix[$_.Key] -ne $_.UsePhoenix } |
+              ForEach-Object { (Get-Label $_) + ' (' + (Get-ClientName $State.Run.Phoenix[$_.Key]) + ' -> ' + (Get-ClientName $_.UsePhoenix) + ')' })
+    if ($diff.Count -gt 0) {
+        Out-Rich ('  ! 고른 것과 다른 클라이언트로 켜져 있어요: ' + ($diff -join ', ')) 'Yellow'
+        Out-Rich '    {X 번호} 로 끄고 다시 켜면 고른 클라이언트로 켜져요.' 'Yellow' 'White'
     }
     $plain = @($All | Where-Object { $State.Run.Plain.ContainsKey($_.Key) -and -not $State.Run.Stale.ContainsKey($_.Key) } | ForEach-Object { Get-Label $_ })
     if ($plain.Count -gt 0) {
@@ -1814,6 +1945,29 @@ function Invoke-MenuInput([string]$Raw, $Profiles, $All, $Map) {
             Out-Line ''
             Wait-Enter
         }
+        'e' {
+            # E 2 / E 2 P / E 1,3 E / E A P (A = 기본 디스코드를 뺀 전부)
+            $a = $in.Arg
+            $choice = $null
+            if ($a -match '^(.*\S)\s+(\S+)$') {
+                $c = ConvertTo-ClientChoice $Matches[2]
+                if ($null -ne $c) { $a = $Matches[1]; $choice = $c }
+            }
+            $t = Select-Targets $a $Profiles '  클라이언트를 바꿀 번호 (A = 기본 디스코드 빼고 전부)' $true
+            if ($null -eq $t -or @($t).Count -eq 0) { return }
+            if ($null -eq $choice) {
+                Out-Line ''
+                Out-Line ('  ' + ((@($t) | ForEach-Object { (Get-Label $_) + ' = ' + (Get-ClientName $_.UsePhoenix) }) -join ',  ')) 'White'
+                Out-Line '  P = Phoenix (Rust 로 새로 만든 디스코드)' 'Magenta'
+                Out-Line '  E = Electron (원래 디스코드, 크로미움 기반. 안정 모드 적용)' 'Cyan'
+                Out-Line '  A = 자동 (디스코드 설정을 따라가요)' 'Gray'
+                $r = Read-Input '  어느 걸로 켤까요? (P / E / A, 그냥 Enter = 취소)'
+                if ($null -eq $r -or $r.Trim() -eq '') { return }
+                $choice = ConvertTo-ClientChoice $r
+                if ($null -eq $choice) { Add-Notice ('P, E, A 중에서 골라 주세요: ' + $r.Trim()) 'Yellow'; return }
+            }
+            Set-ProfileClient $t $choice $Map
+        }
         'r' {
             $t = Select-Targets $in.Arg $Profiles '  이름을 바꿀 번호' $false
             if ($null -ne $t) { foreach ($p in $t) { Rename-ProfileInteractive $p } }
@@ -1845,7 +1999,7 @@ function Invoke-MenuInput([string]$Raw, $Profiles, $All, $Map) {
 
 function Start-Menu {
     while ($true) {
-        $State.Phoenix = Test-PhoenixSelected      # 실행기를 켜 둔 채 디코에서 전환해도 따라가요
+        Update-ClientState      # 실행기를 켜 둔 채 디코에서 전환해도 따라가요
         $all = @(Get-Profiles)
         $view = @(Get-ViewList $all)
         $procs = Get-DiscordProcesses
@@ -1925,7 +2079,7 @@ function Test-InTemp {
 # ============================== 시작 =================================
 try {
     try { $Host.UI.RawUI.WindowTitle = $AppName + ' ' + $Version } catch { }
-    $State.Phoenix = Test-PhoenixSelected
+    Update-ClientState
     if (-not (Test-Path -LiteralPath $UpdateExe) -and @(Get-AppDirs).Count -eq 0 -and @(Get-PhoenixDirs).Count -eq 0) {
         Out-Line ''
         Out-Line '  디스코드를 찾지 못했어요.' 'Red'

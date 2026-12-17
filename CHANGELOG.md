@@ -4,7 +4,15 @@
 
 ### 새 디스코드 Phoenix 지원
 - 디스코드 설정에서 `Phoenix로 전환`을 켜면 (`%LOCALAPPDATA%\Discord\launcher_settings.toml` 의 `distribution = "phoenix"`)
-  실행기도 `phoenix-버전\Discord.exe` 로 켜요. 설정의 `$Engine` (`auto` / `phoenix` / `classic`) 으로 고정할 수도 있어요.
+  실행기도 `phoenix-버전\Discord.exe` 로 켜요. 설정의 `$Engine` (`auto` / `phoenix` / `electron`) 으로 기본값을 고정할 수도 있어요.
+- **프로필마다 클라이언트 보기 / 고르기**
+  - 목록에 `클라이언트` 칸을 넣었어요. 켜져 있으면 실제로 켜진 것(Phoenix / Electron), 꺼져 있으면 다음에 켤 것을 보여 줘요.
+    고른 것과 다르게 켜져 있으면 노란색 `!` 와 안내 문구로 알려 줘요.
+  - `E 번호 [P/E/A]` 로 프로필마다 Phoenix / Electron / 자동(디스코드 설정 따라가기)을 골라요. `launcher-info.json` 의 `client` 에 저장돼요.
+    기본 디스코드는 디스코드 설정을 따라가요.
+  - 디스코드가 Phoenix 로 설정돼 있어도 Electron 으로 고른 프로필은 `Update.exe` 로 Electron 이 그대로 떠요. (디스코드 설정 파일은 안 바뀌어요)
+  - `I 번호` 에 고른 클라이언트, 켜진 클라이언트, 저장된 데이터(Electron / Phoenix)를 보여 줘요.
+  - 켤 때 어느 클라이언트로 켜는지 보여 주고, 그 클라이언트로 처음 켜는 프로필이면 다시 로그인해야 한다고 알려 줘요.
 - 부계정 Phoenix 는 디스코드가 원래 지원하는 옵션으로 폴더만 따로 지정해서 켜요.
   - `LIBDISCORD_DATA_DIR` = `프로필\phoenix\data`, `LIBDISCORD_ROAMING_DIR` = `프로필\phoenix\roaming`
   - `--multi-instance` (이미 켜진 디코에 넘기지 않고 따로 켜기)
@@ -14,9 +22,9 @@
 - Phoenix 는 켜다가 꺼지는 일이 3번 이어지면 (`boot-state`) 디스코드 전체를 클래식으로 되돌려요.
   켜자마자 `X` 로 끈 것도 세져서, 실행기가 끈 뒤와 부계정을 켜기 전에 그 횟수를 지워요. 그래도 클래식으로 바뀌면 알려 줘요.
 - 켜짐/꺼짐 확인: 표시 없이 켜진 Phoenix 는 기본 디스코드로 봐요. 다 떴는지는 `logs\discord-desktop.lock` 으로 확인해요.
-- 클래식 ↔ Phoenix 를 전환했는데 전환 전 클라이언트로 켜져 있는 디코도 `[옛 버전]` 으로 보여 줘요.
+- `[옛 버전]` 은 클라이언트마다 따로 봐요. (Phoenix 는 최신 phoenix-*, Electron 은 최신 app-* 과 비교)
 - `C 번호` 캐시 정리에 Phoenix 캐시 (`media`, `crashes`) 를 넣었어요.
-- 메뉴 위쪽에 지금 쓰는 `클라이언트` (클래식 / Phoenix) 를 보여 줘요. Phoenix 에서는 안정 모드 표시를 숨겨요. (크로미움 옵션이라 필요 없어요)
+- 메뉴 위쪽에 `기본 클라이언트` (Electron / Phoenix) 를 보여 줘요. 안정 모드는 Electron 에만 붙여요. (크로미움 옵션이라 Phoenix 는 필요 없어요)
 
 ## v1.1
 
