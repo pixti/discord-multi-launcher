@@ -1,5 +1,23 @@
 # 변경 내역
 
+## v1.2
+
+### 새 디스코드 Phoenix 지원
+- 디스코드 설정에서 `Phoenix로 전환`을 켜면 (`%LOCALAPPDATA%\Discord\launcher_settings.toml` 의 `distribution = "phoenix"`)
+  실행기도 `phoenix-버전\Discord.exe` 로 켜요. 설정의 `$Engine` (`auto` / `phoenix` / `classic`) 으로 고정할 수도 있어요.
+- 부계정 Phoenix 는 디스코드가 원래 지원하는 옵션으로 폴더만 따로 지정해서 켜요.
+  - `LIBDISCORD_DATA_DIR` = `프로필\phoenix\data`, `LIBDISCORD_ROAMING_DIR` = `프로필\phoenix\roaming`
+  - `--multi-instance` (이미 켜진 디코에 넘기지 않고 따로 켜기)
+  - `--secrets file`: 로그인 정보를 Windows 공용 저장소(계정 ID별로 모든 디코가 같이 씀) 대신 프로필 폴더에 DPAPI 로 암호화해서 저장
+  - `DISCORD_USER_DATA_DIR` 은 빈 폴더로 막아 둬요. Phoenix 는 클래식 데이터와 로그인 상태를 양쪽으로 맞추는데,
+    안 막으면 본계정 클래식 데이터를 가져오고, 클래식 쪽이 로그아웃돼 있으면 Phoenix 세션까지 로그아웃시켜요.
+- Phoenix 는 켜다가 꺼지는 일이 3번 이어지면 (`boot-state`) 디스코드 전체를 클래식으로 되돌려요.
+  켜자마자 `X` 로 끈 것도 세져서, 실행기가 끈 뒤와 부계정을 켜기 전에 그 횟수를 지워요. 그래도 클래식으로 바뀌면 알려 줘요.
+- 켜짐/꺼짐 확인: 표시 없이 켜진 Phoenix 는 기본 디스코드로 봐요. 다 떴는지는 `logs\discord-desktop.lock` 으로 확인해요.
+- 클래식 ↔ Phoenix 를 전환했는데 전환 전 클라이언트로 켜져 있는 디코도 `[옛 버전]` 으로 보여 줘요.
+- `C 번호` 캐시 정리에 Phoenix 캐시 (`media`, `crashes`) 를 넣었어요.
+- 메뉴 위쪽에 지금 쓰는 `클라이언트` (클래식 / Phoenix) 를 보여 줘요. Phoenix 에서는 안정 모드 표시를 숨겨요. (크로미움 옵션이라 필요 없어요)
+
 ## v1.1
 
 ### 화면 공유 안정성

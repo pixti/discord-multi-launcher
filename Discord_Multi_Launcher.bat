@@ -9,7 +9,12 @@ if errorlevel 1 pause
 exit /b
 #>
 # =====================================================================
-#  Discord Multi Launcher v1.1   made by 히나냥
+#  Discord Multi Launcher v1.2   made by 히나냥
+#
+#  - 클래식 디스코드와 새 디스코드 Phoenix 를 둘 다 지원해요.
+#      디스코드 설정에서 'Phoenix로 전환'을 켜면 실행기도 알아서 Phoenix 로 켜요. (설정의 $Engine)
+#      Phoenix 는 프로필마다 phoenix\data, phoenix\roaming 폴더에 따로 저장하고,
+#      로그인 정보도 Windows 공용 저장소 대신 프로필 폴더 안에 (이 PC 사용자만 풀 수 있게 암호화해서) 따로 둬요.
 #
 #  - 프로필 = 프로필 폴더 안의 폴더 하나. 개수 제한 없음.
 #  - 프로필마다 로그인과 디코 설정이 따로 저장돼요. 웹 디코 로그인은 필요 없어요.
@@ -33,11 +38,12 @@ $WaitSeconds  = 25    # 디코가 떴는지 확인하며 기다리는 최대 시
 $StableMode   = $true # 화면 공유 안정 모드 ($false = 끄기). 메모리와 CPU를 조금 더 쓰는 대신 가려진 창도 느려지지 않아요
 $ReadySeconds = 60    # 여러 개를 켤 때, 앞의 디코가 다 뜨기(업데이트 확인 포함)를 기다리는 최대 시간(초)
 $LaunchGap    = 3     # 앞의 디코가 다 뜬 뒤, 다음 디코를 켜기 전에 쉬는 시간(초)
+$Engine       = 'auto' # 'auto' = 디스코드 설정을 따라요, 'phoenix' = 항상 Phoenix, 'classic' = 항상 클래식
 # ---------------------------------------------------------------------
 
 $ErrorActionPreference = 'Stop'
 $AppName     = 'Discord Multi Launcher'
-$Version     = 'v1.1'
+$Version     = 'v1.2'
 $Author      = '히나냥'
 $ExeName     = 'Discord.exe'
 $UpdateExe   = Join-Path $DiscordDir 'Update.exe'
@@ -52,7 +58,26 @@ $SelfPath    = [string]$env:MDL_SELF
 $RootFull    = ''
 $MainFull    = ''
 $State       = @{ Notice = (New-Object 'System.Collections.Generic.List[object]'); Lock = $null; ShowOld = $false; Sizes = @{}; SizesDirty = $false; InTemp = $false
-                  Run = @{ Stale = @{}; Plain = @{} } }
+                  Run = @{ Stale = @{}; Plain = @{} }; Phoenix = $false }
+# Phoenix (Rust로 새로 만든 디스코드)
+#  - 설치: 디스코드 폴더의 phoenix-버전 폴더. 'Phoenix로 전환' 여부는 launcher_settings.toml 에 남아요
+#  - 기본 디스코드 데이터: %LOCALAPPDATA%\Discord-PhoenixData, 계정 목록과 설정: %APPDATA%\discord\phoenix
+#  - 프로필은 디스코드가 원래 지원하는 환경 변수로 폴더만 바꿔서 켜요
+#      LIBDISCORD_DATA_DIR    = 프로필\phoenix\data     (캐시, 로그, 메시지 저장소)
+#      LIBDISCORD_ROAMING_DIR = 프로필\phoenix\roaming  (마지막 로그인 계정, 설정)
+#      DISCORD_USER_DATA_DIR  = 프로필\phoenix          (빈 곳으로 막아 둬요. 아래 설명)
+#        Phoenix 는 클래식 디코 데이터(기본은 %APPDATA%\discord = 본계정)와 로그인 상태를 양쪽으로 맞춰요.
+#        클래식 쪽이 로그아웃돼 있으면 Phoenix 세션까지 로그아웃시키고, 안 막으면 본계정 데이터를 가져와요.
+#        그래서 부계정 Phoenix 는 클래식 데이터와 연결하지 않아요. (처음 한 번은 다시 로그인)
+#      --multi-instance        이미 켜진 디코에 넘기지 않고 따로 켜기
+#      --secrets file          로그인 정보를 Windows 공용 저장소(계정 ID별로 모든 디코가 같이 씀) 대신
+#                              프로필 폴더에 암호화해서 저장. 한 프로필에서 로그아웃해도 다른 디코가 영향을 안 받아요
+$PhxMainData = Join-Path $env:LOCALAPPDATA 'Discord-PhoenixData'
+$PhxMainRoam = Join-Path $MainDataDir 'phoenix'
+$PhxSettings = Join-Path $DiscordDir 'launcher_settings.toml'
+$PhxState    = Join-Path (Join-Path $DiscordDir 'install-state') 'phoenix.toml'
+$PhxLockRel  = 'logs\discord-desktop.lock'                # Phoenix 가 켜져 있는 동안 잠그는 파일
+$PhxCacheNames = @('media', 'crashes')                    # Phoenix 의 지워도 되는 캐시 폴더
 # 안정 모드 옵션 (크로미움 기본 기능을 끄는 것뿐이라 디스코드 파일은 건드리지 않아요)
 #  --disable-renderer-backgrounding          창이 뒤로 가도 화면 처리 우선순위를 낮추지 않기
 #  --disable-backgrounding-occluded-windows  다른 창에 완전히 가려져도 '안 보이는 창'으로 취급하지 않기
@@ -289,19 +314,36 @@ function Get-LastUsed([string]$DataDir) {
     return $latest
 }
 
+# 클래식 데이터와 Phoenix 데이터 중 더 늦게 쓴 시각
+function Get-LastUsedAny([string]$DataDir, [string]$PhxData) {
+    $a = $null
+    $b = $null
+    if ($DataDir -and (Test-Path -LiteralPath $DataDir)) { $a = Get-LastUsed $DataDir }
+    if ($PhxData -and (Test-Path -LiteralPath $PhxData)) { $b = Get-LastUsed $PhxData }
+    if ($null -eq $a) { return $b }
+    if ($null -ne $b -and $b -gt $a) { return $b }
+    return $a
+}
+
 function Get-NaturalKey([string]$Name) {
     return [regex]::Replace($Name.ToLowerInvariant(), '\d+', { param($m) $m.Value.PadLeft(12, '0') })
 }
 
 # 0번 = 기본 디스코드, 1번부터 = 프로필 폴더 안의 폴더들 (이름순, sub2 < sub10)
+#  Dir     = 프로필 폴더 (용량, 폴더 열기 기준. 기본 디스코드는 지금 쓰는 클라이언트의 데이터 폴더)
+#  DataDir = 클래식 디코 데이터,  PhxData / PhxRoam = Phoenix 데이터 / 계정 목록과 설정
 function Get-Profiles {
     $mi = Read-Info $MainInfo
+    $mainDir = $MainDataDir
+    if ($State.Phoenix) { $mainDir = $PhxMainData }
     [pscustomobject]@{
         Key = $MainKey; Name = '기본 디스코드'; IsMain = $true
-        Dir = $MainDataDir; DataDir = $MainDataDir
+        Dir = $mainDir; DataDir = $MainDataDir
+        PhxData = $PhxMainData; PhxRoam = $PhxMainRoam
         Memo = $mi.Memo; Group = ($mi.Group -ne $false)
-        HasData = (Test-Path -LiteralPath $MainDataDir)
-        Created = $null; LastUsed = (Get-LastUsed $MainDataDir)
+        HasData = ((Test-Path -LiteralPath $MainDataDir) -or (Test-Path -LiteralPath $PhxMainData))
+        PhxNew = -not (Test-Path -LiteralPath $PhxMainData)
+        Created = $null; LastUsed = (Get-LastUsedAny $MainDataDir $PhxMainData)
     }
     if (-not (Test-Path -LiteralPath $ProfileRoot)) { return }
     # 이름순, 예전 prof_ 폴더는 맨 뒤
@@ -312,16 +354,20 @@ function Get-Profiles {
         $isOld = $d.Name -match $OldRule
         $group = -not $isOld
         if ($null -ne $info.Group) { $group = [bool]$info.Group }
-        $has = Test-Path -LiteralPath $data
+        $phx = Join-Path $d.FullName 'phoenix'
+        $phxData = Join-Path $phx 'data'
+        $phxHas = Test-Path -LiteralPath $phxData
+        $has = (Test-Path -LiteralPath $data) -or $phxHas
         $last = $null
-        if ($has) { $last = Get-LastUsed $data }
+        if ($has) { $last = Get-LastUsedAny $data $phxData }
         $o = '0'
         if ($isOld) { $o = '1' }
         [pscustomobject]@{
             Key = $d.Name.ToLowerInvariant(); Name = $d.Name; IsMain = $false
             Dir = $d.FullName; DataDir = $data
+            PhxData = $phxData; PhxRoam = (Join-Path $phx 'roaming')
             Memo = $info.Memo; Group = $group
-            HasData = $has
+            HasData = $has; PhxNew = -not $phxHas
             Created = $d.CreationTime; LastUsed = $last
             SortKey = $o + (Get-NaturalKey $d.Name)
         }
@@ -358,17 +404,68 @@ function Get-AppDirs {
         Sort-Object -Descending -Property @{ Expression = { Get-VersionKey $_.Name } }
 }
 
+# 'app-1.0.9274', 'phoenix-2.0.101652' -> 버전
 function Get-VersionKey([string]$Name) {
     $v = $null
-    if ($Name.Length -gt 4 -and [version]::TryParse($Name.Substring(4), [ref]$v)) { return $v }
+    $i = $Name.IndexOf('-')
+    if ($i -ge 0 -and $i -lt $Name.Length - 1 -and [version]::TryParse($Name.Substring($i + 1), [ref]$v)) { return $v }
     return [version]'0.0'
+}
+
+function Get-PhoenixDirs {
+    if (-not (Test-Path -LiteralPath $DiscordDir)) { return }
+    Get-ChildItem -LiteralPath $DiscordDir -Directory -Filter 'phoenix-*' -ErrorAction SilentlyContinue |
+        Where-Object { Test-Path -LiteralPath (Join-Path $_.FullName $ExeName) } |
+        Sort-Object -Descending -Property @{ Expression = { Get-VersionKey $_.Name } }
+}
+
+# Phoenix 로 켤지: 디스코드 설정에서 'Phoenix로 전환'을 켜면 launcher_settings.toml 에 distribution = "phoenix" 가 남아요
+function Test-PhoenixSelected {
+    if ($Engine -ieq 'classic') { return $false }
+    if (@(Get-PhoenixDirs).Count -eq 0) { return $false }
+    if ($Engine -ieq 'phoenix') { return $true }
+    try {
+        if (Test-Path -LiteralPath $PhxSettings) {
+            return ([IO.File]::ReadAllText($PhxSettings) -match '(?m)^\s*distribution\s*=\s*"phoenix"')
+        }
+    } catch { }
+    return $false
+}
+
+# 켤 Phoenix 폴더: 디스코드 업데이터가 고른 버전(install-state)이 먼저, 없으면 가장 새 버전
+function Get-PhoenixApp {
+    $dirs = @(Get-PhoenixDirs)
+    if ($dirs.Count -eq 0) { return $null }
+    try {
+        if (Test-Path -LiteralPath $PhxState) {
+            $m = [regex]::Match([IO.File]::ReadAllText($PhxState), '(?m)^\s*next\s*=\s*"([^"]+)"')
+            if ($m.Success) {
+                $want = @($dirs | Where-Object { $_.Name -ieq ('phoenix-' + $m.Groups[1].Value) }) | Select-Object -First 1
+                if ($null -ne $want) { return $want }
+            }
+        }
+    } catch { }
+    return $dirs[0]
+}
+
+# 지금 쓰는 클라이언트(클래식 / Phoenix)의 설치 폴더
+function Get-CurrentApp {
+    if ($State.Phoenix) { return (Get-PhoenixApp) }
+    return (@(Get-AppDirs) | Select-Object -First 1)
+}
+
+function Test-PhoenixProcess($Proc) {
+    $exe = [string]$Proc.ExecutablePath
+    if (-not $exe) { $exe = [string]$Proc.CommandLine }
+    return ($exe -match '\\phoenix-[^\\]+\\Discord\.exe')
 }
 
 
 # ======================= 켜져 있는지 확인하기 ========================
 # 디코 프로세스의 명령줄로 어느 프로필인지 알아내요.
 #  - 이 실행기로 켠 디코: 본체에 --mdl-profile=이름 표시가 붙어 있어요
-#  - 다른 방법으로 켠 디코: 하위 프로세스의 --user-data-dir 경로로 알아내요
+#  - 다른 방법으로 켠 클래식 디코: 하위 프로세스의 --user-data-dir 경로로 알아내요
+#  - 표시 없이 켜진 Phoenix 디코: 기본 디스코드예요 (Phoenix 는 하위 프로세스로 알아낼 수 없어요)
 
 function Get-DiscordProcesses {
     $filter = "Name='" + $ExeName + "'"
@@ -407,6 +504,9 @@ function ConvertTo-RunningMap($Procs) {
             if ($cmd -match '\s--mdl-profile=([A-Za-z0-9_.\-]+)') {
                 $key = $Matches[1].ToLowerInvariant()
                 $mainId = [int]$pr.ProcessId
+            } elseif (Test-PhoenixProcess $pr) {
+                $key = $MainKey
+                $mainId = [int]$pr.ProcessId
             }
         } elseif ($cmd -match '\s--user-data-dir=(?:"([^"]+)"|(\S+))') {
             $dir = $Matches[1]
@@ -432,19 +532,28 @@ function Get-RunningMap {
     return (ConvertTo-RunningMap $procs)
 }
 
-# 프로세스 정보를 못 읽었을 때만 쓰는 대체 확인 (로컬 저장소 잠금 파일)
+function Test-FileLocked([string]$Path) {
+    if (-not (Test-Path -LiteralPath $Path)) { return $false }
+    try {
+        $fs = [IO.File]::Open($Path, [IO.FileMode]::Open, [IO.FileAccess]::Read, [IO.FileShare]::None)
+        $fs.Close()
+    } catch [System.IO.FileNotFoundException] {
+    } catch [System.IO.DirectoryNotFoundException] {
+    } catch [System.IO.IOException] {
+        return $true
+    } catch { }
+    return $false
+}
+
+# 프로세스 정보를 못 읽었을 때 쓰는 대체 확인 + '다 떴는지' 확인 (잠금 파일)
+#  클래식 = 로컬 저장소(Local Storage) 잠금,  Phoenix = logs\discord-desktop.lock
 function Test-DataLocked($P) {
+    if ($State.Phoenix -and $P.PhxData) {
+        if (Test-FileLocked (Join-Path $P.PhxData $PhxLockRel)) { return $true }
+        # 클래식으로 켜져 있는 경우도 있어서 아래도 봐요
+    }
     foreach ($base in @($P.DataDir, $P.Dir)) {
-        $lock = Join-Path (Join-Path (Join-Path $base 'Local Storage') 'leveldb') 'LOCK'
-        if (-not (Test-Path -LiteralPath $lock)) { continue }
-        try {
-            $fs = [IO.File]::Open($lock, [IO.FileMode]::Open, [IO.FileAccess]::Read, [IO.FileShare]::None)
-            $fs.Close()
-        } catch [System.IO.FileNotFoundException] {
-        } catch [System.IO.DirectoryNotFoundException] {
-        } catch [System.IO.IOException] {
-            return $true
-        } catch { }
+        if (Test-FileLocked (Join-Path (Join-Path (Join-Path $base 'Local Storage') 'leveldb') 'LOCK')) { return $true }
     }
     return $false
 }
@@ -455,13 +564,15 @@ function Test-Running($P, $Map) {
 }
 
 # 켜져 있는 디코 상태 살피기
-#  Stale = 디스코드가 업데이트돼서 더 새 app-* 폴더가 있는데, 옛 폴더의 Discord.exe 로 돌고 있는 것
+#  Stale = 디스코드가 업데이트돼서 더 새 app-* / phoenix-* 폴더가 있는데, 옛 폴더의 Discord.exe 로 돌고 있는 것
 #          (모듈 폴더가 버전마다 따로라서, 버전이 섞이면 화면 공유/음성이 불안정해질 수 있어요)
+#          클래식 <-> Phoenix 로 전환했는데 전환 전 클라이언트로 켜져 있는 것도 여기에 들어가요
 #  Plain = 안정 모드 옵션 없이 켜진 것 (윈도우 시작 때 자동 실행된 기본 디스코드, 예전 실행기로 켠 것 등)
+#          Phoenix 는 크로미움이 아니라서 안정 모드 옵션이 필요 없어요
 function Get-RunInfo($Procs, $Map) {
     $info = @{ Stale = @{}; Plain = @{} }
     if ($null -eq $Procs -or $null -eq $Map) { return $info }
-    $latest = @(Get-AppDirs) | Select-Object -First 1
+    $latest = Get-CurrentApp
     $latestDir = ''
     if ($null -ne $latest) { $latestDir = Get-FullPath $latest.FullName }
     $byId = @{}
@@ -472,7 +583,8 @@ function Get-RunInfo($Procs, $Map) {
             if ($null -eq $pr) { continue }
             $exe = [string]$pr.ExecutablePath
             if ($latestDir -and $exe -and ((Get-FullPath ([IO.Path]::GetDirectoryName($exe))) -ine $latestDir)) { $info.Stale[$k] = $true }
-            if ($StableMode -and ([string]$pr.CommandLine).IndexOf($StableMark, [StringComparison]::OrdinalIgnoreCase) -lt 0) { $info.Plain[$k] = $true }
+            if ($StableMode -and -not (Test-PhoenixProcess $pr) -and
+                ([string]$pr.CommandLine).IndexOf($StableMark, [StringComparison]::OrdinalIgnoreCase) -lt 0) { $info.Plain[$k] = $true }
         }
     }
     return $info
@@ -499,7 +611,45 @@ function Exit-LaunchLock {
     }
 }
 
+# Phoenix 는 켜다가 꺼지는 일이 3번 이어지면 (boot-state 파일에 횟수를 세요) 고장 난 걸로 보고
+# 디스코드 전체를 클래식으로 되돌려요 (launcher_settings.toml). 그런데 실행기로 켜자마자 X 로 끈 것도 같이 세져서,
+# 부계정 하나 때문에 본계정까지 클래식으로 바뀔 수 있어요. 그래서 실행기가 끈 뒤와 부계정을 켜기 전에 횟수를 지워요.
+function Reset-PhoenixBootState($P) {
+    if (-not $P.PhxData) { return }
+    $f = Join-Path $P.PhxData 'boot-state'
+    if (Test-Path -LiteralPath $f) { try { [IO.File]::Delete($f) } catch { } }
+}
+
+function Start-PhoenixProcess($P) {
+    $app = Get-PhoenixApp
+    if ($null -eq $app) { throw 'Phoenix 실행 파일을 찾지 못했어요.' }
+    $exe = Join-Path $app.FullName $ExeName
+    $vars = @('LIBDISCORD_DATA_DIR', 'LIBDISCORD_ROAMING_DIR', 'DISCORD_USER_DATA_DIR')
+    $argLine = ''
+    if (-not $P.IsMain) {
+        # Phoenix 는 하위 프로세스로 프로필을 알아낼 수 없어서, 표시를 붙일 수 없는 이름이면 켜지 않아요
+        if ($P.Name -notmatch $MarkerRule) { throw '이 프로필 이름은 Phoenix 에서 쓸 수 없어요. R 번호 로 영문 이름으로 바꿔 주세요.' }
+        $argLine = '--multi-instance --secrets file --mdl-profile=' + $P.Name
+    }
+    try {
+        foreach ($v in $vars) { [Environment]::SetEnvironmentVariable($v, $null, 'Process') }
+        if (-not $P.IsMain) {
+            [void][IO.Directory]::CreateDirectory($P.PhxData)
+            [void][IO.Directory]::CreateDirectory($P.PhxRoam)
+            Reset-PhoenixBootState $P
+            [Environment]::SetEnvironmentVariable('LIBDISCORD_DATA_DIR', $P.PhxData, 'Process')
+            [Environment]::SetEnvironmentVariable('LIBDISCORD_ROAMING_DIR', $P.PhxRoam, 'Process')
+            [Environment]::SetEnvironmentVariable('DISCORD_USER_DATA_DIR', (Split-Path -Parent $P.PhxData), 'Process')
+        }
+        if ($argLine) { Start-Process -FilePath $exe -ArgumentList $argLine -WorkingDirectory $app.FullName }
+        else { Start-Process -FilePath $exe -WorkingDirectory $app.FullName }
+    } finally {
+        foreach ($v in $vars) { [Environment]::SetEnvironmentVariable($v, $null, 'Process') }
+    }
+}
+
 function Start-DiscordProcess($P) {
+    if ($State.Phoenix) { Start-PhoenixProcess $P; return }
     $inner = ''
     if ($P.IsMain) {
         [Environment]::SetEnvironmentVariable('DISCORD_USER_DATA_DIR', $null, 'Process')
@@ -613,7 +763,12 @@ function Invoke-Launch($Targets) {
             Out-Text '  > ' 'Cyan'
             Out-Text $label 'White'
             Out-Line ' 켜는 중...'
-            if (-not $p.IsMain -and -not $p.HasData) {
+            if (-not $p.IsMain -and $State.Phoenix -and $p.PhxNew) {
+                if ($p.HasData) { Out-Line '    Phoenix 로 처음 켜는 프로필이에요. 클래식의 로그인은 안 이어져서, 쓸 계정으로 한 번만 다시 로그인해 주세요.' 'Yellow' }
+                else { Out-Line '    처음 켜는 프로필이에요. 쓸 계정으로 한 번만 로그인하면 다음부터 자동 로그인돼요.' 'Yellow' }
+                Out-Line '    Phoenix 는 브라우저(웹 디코)에 로그인된 계정으로 자동 로그인할 수 있어요.' 'Yellow'
+                Out-Line '    다른 계정으로 들어가졌다면 그 창에서 로그아웃하고 쓸 계정으로 다시 로그인하세요. (다른 디코는 그대로예요)' 'DarkGray'
+            } elseif (-not $p.IsMain -and -not $p.HasData) {
                 Out-Line '    처음 켜는 프로필이에요. 쓸 계정으로 한 번만 로그인하면 다음부터 자동 로그인돼요.' 'Yellow'
             }
             Wait-UpdaterIdle
@@ -624,7 +779,14 @@ function Invoke-Launch($Targets) {
                 Out-Line ('    켜지 못했어요: ' + $_.Exception.Message) 'Red'
                 continue
             }
-            if (Wait-ForStart $p $WaitSeconds) {
+            $started = Wait-ForStart $p $WaitSeconds
+            if ($State.Phoenix -and -not (Test-PhoenixSelected)) {
+                # Phoenix 가 스스로 클래식으로 되돌린 경우 (위의 Reset-PhoenixBootState 설명 참고)
+                $State.Phoenix = $false
+                Out-Line '    ! Phoenix 가 제대로 켜지지 못해서 디스코드가 클래식으로 바뀌었어요.' 'Yellow'
+                Out-Line '      다시 쓰려면 디코 설정 > Phoenix 에서 다시 전환해 주세요.' 'Yellow'
+            }
+            if ($started) {
                 $result.Launched++
                 Out-Line '    켜졌어요.' 'Green'
                 if ($more) {
@@ -745,6 +907,8 @@ function Invoke-Stop($Targets, [bool]$NoConfirm = $false) {
         $now = Get-RunningMap
         $leftKeys = @($todo | Where-Object { $null -ne $now -and $now.ContainsKey($_.Key) } | ForEach-Object { $_.Key })
     } while ($leftKeys.Count -gt 0 -and (Get-Date) -lt $deadline)
+    # 강제로 끈 건 고장이 아니라서 Phoenix 의 '켜다가 꺼짐' 횟수에 안 들어가게 해요
+    foreach ($p in $todo) { if ($leftKeys -notcontains $p.Key) { Reset-PhoenixBootState $p } }
     foreach ($p in $todo) {
         if ($leftKeys -contains $p.Key) { Add-Notice ((Get-Label $p) + ': 아직 안 꺼졌어요. 잠시 뒤 Enter로 새로 고침해 보세요.') 'Yellow' }
         else { Add-Notice ((Get-Label $p) + ': 껐어요.') 'Green' }
@@ -999,10 +1163,20 @@ function Export-SizeCache {
     } catch { }
 }
 
+# 부계정은 프로필 폴더 안의 클래식 + Phoenix 캐시 전부,
+# 기본 디스코드는 클래식과 Phoenix 데이터가 서로 다른 곳이라 지금 쓰는 쪽만 (용량 칸과 맞춰요)
 function Get-CachePaths($P) {
-    foreach ($n in $CacheNames) {
-        $x = Join-Path $P.DataDir $n
-        if (Test-Path -LiteralPath $x) { $x }
+    if (-not $P.IsMain -or -not $State.Phoenix) {
+        foreach ($n in $CacheNames) {
+            $x = Join-Path $P.DataDir $n
+            if (Test-Path -LiteralPath $x) { $x }
+        }
+    }
+    if ($P.PhxData -and (-not $P.IsMain -or $State.Phoenix)) {
+        foreach ($n in $PhxCacheNames) {
+            $x = Join-Path $P.PhxData $n
+            if (Test-Path -LiteralPath $x) { $x }
+        }
     }
 }
 
@@ -1123,10 +1297,11 @@ function Show-Info($P, $Map) {
     $grp = '아니요'
     if ($P.Group) { $grp = '예 (* 표시, A 로 같이 켜져요)' }
     Show-Field '경로' $P.Dir
+    if ($State.Phoenix -and -not $P.IsMain) { Show-Field 'Phoenix' (Split-Path -Parent $P.PhxData) }
     Show-Field '상태' $status
     if (Test-Running $P $Map) {
-        if ($State.Run.Stale.ContainsKey($P.Key)) { Show-Field '버전' '옛 버전으로 켜져 있어요. X 로 끄고 다시 켜면 새 버전으로 켜져요.' }
-        if ($StableMode) {
+        if ($State.Run.Stale.ContainsKey($P.Key)) { Show-Field '버전' '옛 버전(또는 전환 전 클라이언트)으로 켜져 있어요. X 로 끄고 다시 켜 주세요.' }
+        if ($StableMode -and -not $State.Phoenix) {
             if ($State.Run.Plain.ContainsKey($P.Key)) { Show-Field '안정 모드' '빠져 있어요. 화면 공유를 한다면 X 로 끄고 여기서 다시 켜 주세요.' }
             else { Show-Field '안정 모드' '켜져 있어요.' }
         }
@@ -1145,9 +1320,14 @@ function Show-Info($P, $Map) {
 }
 
 function Get-DiscordVersionText {
-    $app = @(Get-AppDirs) | Select-Object -First 1
+    $app = Get-CurrentApp
     if ($null -eq $app) { return '버전 확인 불가' }
     return $app.Name
+}
+
+function Get-EngineText {
+    if ($State.Phoenix) { return 'Phoenix' }
+    return '클래식'
 }
 
 
@@ -1250,6 +1430,9 @@ function Show-HelpFaq {
     Out-Rich '     다음 쪽 {4 화면 공유 안정성} 을 봐 주세요.'
     Write-HelpQ '디스코드가 업데이트되면 다시 설정해야 하나요?'
     Out-Rich '     아니요. 모든 프로필이 새 버전으로 켜지고, 로그인과 설정도 그대로예요.'
+    Write-HelpQ '새 디스코드 Phoenix 도 되나요?'
+    Out-Rich '     네. 디코에서 Phoenix로 전환하면 실행기도 따라가요. 프로필마다 처음 한 번 다시 로그인해요.'
+    Out-Rich '     브라우저 계정으로 자동 로그인되면, 그 창에서 로그아웃하고 쓸 계정으로 로그인하세요.'
     Write-HelpQ '용량이 너무 커요.'
     Out-Rich '     {C 번호} 로 캐시를 정리하거나, 안 쓰는 프로필은 {D 번호} 로 지우세요.'
     Out-Rich '     예전 실행기가 만든 prof_ 폴더는 {D P} 로 한 번에 지울 수 있어요.'
@@ -1263,8 +1446,8 @@ function Show-HelpFaq {
     Out-Rich '     이 파일을 메모장으로 열고, 위쪽 [설정]의 $DiscordDir 줄을 고쳐 주세요.'
     Write-HelpTitle '경로 정보'
     Show-Field '실행기 파일' $SelfPath
-    Show-Field '디스코드' ($DiscordDir + '  (' + (Get-DiscordVersionText) + ')')
-    Show-Field '기본 디코' $MainDataDir
+    Show-Field '디스코드' ($DiscordDir + '  (' + (Get-EngineText) + ', ' + (Get-DiscordVersionText) + ')')
+    if ($State.Phoenix) { Show-Field '기본 디코' $PhxMainData } else { Show-Field '기본 디코' $MainDataDir }
     Show-Field '프로필 폴더' $ProfileRoot
     Show-Field 'PowerShell' ([string]$PSVersionTable.PSVersion)
 }
@@ -1274,9 +1457,10 @@ function Show-HelpStream {
     Write-HelpTitle '이 실행기가 알아서 해 주는 것'
     $mode = '켜짐'
     if (-not $StableMode) { $mode = '꺼짐 (파일 위쪽 설정의 $StableMode)' }
+    if ($State.Phoenix) { $mode = 'Phoenix 는 필요 없음' }
     Out-Rich ('    - 안정 모드 [' + $mode + ']')
-    Out-Rich '      디코 창을 최소화하거나 다른 창에 가려도 화면 공유와 영상이 느려지지 않게 켜요.'
-    Out-Rich '      대신 메모리와 CPU를 조금 더 써요.'
+    Out-Rich '      클래식 디코 창을 최소화하거나 가려도 화면 공유와 영상이 느려지지 않게 켜요.'
+    Out-Rich '      (Phoenix 는 크로미움이 아니라서 이 옵션이 없어도 돼요)'
     Out-Rich '    - 여러 개를 켤 때 하나씩 차례로'
     Out-Rich '      디코들은 같은 설치 폴더를 같이 써서, 동시에 켜면 업데이트끼리 꼬일 수 있어요.'
     Out-Rich '      그래서 앞의 디코가 업데이트 확인까지 끝내고 다 뜬 뒤에 다음 걸 켜요.'
@@ -1442,8 +1626,12 @@ function Show-Menu($Profiles, $All, $Map) {
     Out-Text ('  ' + $AppName + ' ') 'Cyan'
     Out-Text $Version 'DarkCyan'
     Out-Text ('   made by ' + $Author) 'Magenta'
-    Out-Text '      안정 모드: ' 'DarkGray'
-    if ($StableMode) { Out-Text '켜짐' 'Green' } else { Out-Text '꺼짐' 'DarkGray' }
+    Out-Text '      클라이언트: ' 'DarkGray'
+    if ($State.Phoenix) { Out-Text 'Phoenix' 'Magenta' } else { Out-Text '클래식' 'Gray' }
+    if (-not $State.Phoenix) {
+        Out-Text '   안정 모드: ' 'DarkGray'
+        if ($StableMode) { Out-Text '켜짐' 'Green' } else { Out-Text '꺼짐' 'DarkGray' }
+    }
     if (Test-Path -LiteralPath (Get-BootLinkPath)) {
         Out-Text '   부팅 켜기: ' 'DarkGray'
         Out-Text '켜짐' 'Green'
@@ -1452,7 +1640,7 @@ function Show-Menu($Profiles, $All, $Map) {
     Out-Line ('  ' + ('=' * (62 + $memoWidth))) 'DarkGray'
     Show-PathRow '디스코드 경로' $DiscordDir ('(' + (Get-DiscordVersionText) + ')')
     Show-PathRow '프로필 폴더' $ProfileRoot ''
-    Show-PathRow '기본 데이터' $MainDataDir ''
+    if ($State.Phoenix) { Show-PathRow '기본 데이터' $PhxMainData '' } else { Show-PathRow '기본 데이터' $MainDataDir '' }
     if ($null -eq $Map) { Out-Line '  (디코 프로세스 정보를 읽지 못해서 켜짐/꺼짐이 정확하지 않을 수 있어요)' 'DarkYellow' }
     if ($State.InTemp) { Out-Line '  압축 파일 안에서 바로 실행했어요. 압축을 풀고 실행해야 바로 가기를 만들 수 있어요.' 'Yellow' }
     Out-Line ''
@@ -1512,7 +1700,7 @@ function Show-Menu($Profiles, $All, $Map) {
     # 화면 공유 안정성 알림
     $stale = @($All | Where-Object { $State.Run.Stale.ContainsKey($_.Key) } | ForEach-Object { Get-Label $_ })
     if ($stale.Count -gt 0) {
-        Out-Rich ('  ! 디스코드가 업데이트됐는데 옛 버전으로 켜져 있어요: ' + ($stale -join ', ')) 'Yellow'
+        Out-Rich ('  ! 디스코드가 업데이트(또는 ' + (Get-EngineText) + ' 로 전환)됐는데 예전 것으로 켜져 있어요: ' + ($stale -join ', ')) 'Yellow'
         Out-Rich '    버전이 섞이면 화면 공유가 끊길 수 있어요. {X A} 로 모두 끄고 {A} 로 다시 켜 주세요.' 'Yellow' 'White'
     }
     $plain = @($All | Where-Object { $State.Run.Plain.ContainsKey($_.Key) -and -not $State.Run.Stale.ContainsKey($_.Key) } | ForEach-Object { Get-Label $_ })
@@ -1657,6 +1845,7 @@ function Invoke-MenuInput([string]$Raw, $Profiles, $All, $Map) {
 
 function Start-Menu {
     while ($true) {
+        $State.Phoenix = Test-PhoenixSelected      # 실행기를 켜 둔 채 디코에서 전환해도 따라가요
         $all = @(Get-Profiles)
         $view = @(Get-ViewList $all)
         $procs = Get-DiscordProcesses
@@ -1736,7 +1925,8 @@ function Test-InTemp {
 # ============================== 시작 =================================
 try {
     try { $Host.UI.RawUI.WindowTitle = $AppName + ' ' + $Version } catch { }
-    if (-not (Test-Path -LiteralPath $UpdateExe) -and @(Get-AppDirs).Count -eq 0) {
+    $State.Phoenix = Test-PhoenixSelected
+    if (-not (Test-Path -LiteralPath $UpdateExe) -and @(Get-AppDirs).Count -eq 0 -and @(Get-PhoenixDirs).Count -eq 0) {
         Out-Line ''
         Out-Line '  디스코드를 찾지 못했어요.' 'Red'
         Out-Line ('  찾아본 곳: ' + $DiscordDir)
