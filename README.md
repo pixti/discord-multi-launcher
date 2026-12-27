@@ -1,6 +1,6 @@
-# Discord Multi Launcher v1.2
+# Discord Multi Launcher v1.2.1
 
-<img width="1113" height="626" alt="Discord Multi Launcher v1.2" src="docs/screenshot.png" />
+<img width="1113" height="626" alt="Discord Multi Launcher v1.2.1" src="docs/screenshot.png" />
 
 > Now you can run multiple instances of Discord on a single PC and connect to different voice channels and servers at the same time.
 
@@ -23,6 +23,14 @@
 
 4. **프로필마다 바탕화면 바로 가기를 만들 수 있어요 (`S 번호`)**  
    더블클릭하면 메뉴 없이 그 디스코드가 바로 켜져요.
+
+---
+
+## v1.2.1에서 달라진 점
+
+- **Phoenix 업데이트 후 60초 대기하던 문제 수정**:
+  - Phoenix 최신 버전에서 기본 디스코드 데이터 폴더가 `%LOCALAPPDATA%\Discord-PhoenixData` → `%LOCALAPPDATA%\Discord\phoenix` 로 옮겨지면서, 기본 디스코드가 켜졌는지 감지하지 못해 60초를 기다리고 용량이 `0 KB`로 나오던 문제를 고쳤어요. (예전 폴더도 자동 호환돼요)
+  - 여러 개를 켤 때 Windows PowerShell 5.1의 JIT 컴파일러 버그로 잠금 파일 감지가 실패해 뒤따르는 부계정(`sub1`, `sub2` 등)까지 연쇄적으로 60초를 기다리던 문제도 함께 고쳤어요.
 
 ---
 

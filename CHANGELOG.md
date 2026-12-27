@@ -1,5 +1,14 @@
 # 변경 내역
 
+## v1.2.1
+
+### 고친 점
+- **Phoenix 기본 데이터 경로 변경 대응**: Phoenix 업데이트로 기본 디스코드 데이터 폴더가 `%LOCALAPPDATA%\Discord-PhoenixData` 에서 `%LOCALAPPDATA%\Discord\phoenix` 로 옮겨지면서,
+  켜짐 감지가 실패해 60초 타임아웃이 나고 목록에서 기본 디스코드 용량이 `0 KB` / 마지막 사용이 옛 날짜로 보이던 문제를 고쳤어요.
+  새 경로를 우선 사용하고, 아직 이전 전인 환경에서는 옛 경로도 그대로 지원해요.
+- **PowerShell 5.1 JIT 컴파일러 다중 `catch` 버그 회피**: `Test-FileLocked` 가 약 50회 이상 호출되어 JIT 컴파일된 뒤 `IOException`(파일 잠금)이 `DirectoryNotFoundException` 으로 잘못 분기하면서,
+  기본 디스코드뿐 아니라 이어서 켜지는 부계정(`sub1`, `sub2` 등)까지 연쇄적으로 60초를 기다리던 문제를 단일 `catch` 내부 타입 판별로 고쳤어요.
+
 ## v1.2
 
 ### 새 디스코드 Phoenix 지원
