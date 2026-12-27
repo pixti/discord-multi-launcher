@@ -9,7 +9,7 @@ if errorlevel 1 pause
 exit /b
 #>
 # =====================================================================
-#  Discord Multi Launcher v1.2   made by 히나냥
+#  Discord Multi Launcher v1.2.1   made by 히나냥
 #
 #  - 원래 디스코드(Electron)와 새 디스코드 Phoenix 를 둘 다 지원해요.
 #      목록의 '클라이언트' 칸에 프로필마다 어느 쪽인지 보여 주고, E 번호 로 프로필마다 고를 수 있어요.
@@ -46,7 +46,7 @@ $Engine       = 'auto' # 기본 클라이언트: 'auto' = 디스코드 설정을
 
 $ErrorActionPreference = 'Stop'
 $AppName     = 'Discord Multi Launcher'
-$Version     = 'v1.2'
+$Version     = 'v1.2.1'
 $Author      = '히나냥'
 $ExeName     = 'Discord.exe'
 $UpdateExe   = Join-Path $DiscordDir 'Update.exe'
@@ -64,7 +64,7 @@ $State       = @{ Notice = (New-Object 'System.Collections.Generic.List[object]'
                   Run = @{ Stale = @{}; Plain = @{}; Phoenix = @{} }; Phoenix = $false; HasPhoenix = $false; HasElectron = $true }
 # Phoenix (Rust로 새로 만든 디스코드)
 #  - 설치: 디스코드 폴더의 phoenix-버전 폴더. 'Phoenix로 전환' 여부는 launcher_settings.toml 에 남아요
-#  - 기본 디스코드 데이터: %LOCALAPPDATA%\Discord-PhoenixData, 계정 목록과 설정: %APPDATA%\discord\phoenix
+#  - 기본 디스코드 데이터: %LOCALAPPDATA%\Discord\phoenix (구버전은 %LOCALAPPDATA%\Discord-PhoenixData), 계정 목록과 설정: %APPDATA%\discord\phoenix
 #  - 프로필은 디스코드가 원래 지원하는 환경 변수로 폴더만 바꿔서 켜요
 #      LIBDISCORD_DATA_DIR    = 프로필\phoenix\data     (캐시, 로그, 메시지 저장소)
 #      LIBDISCORD_ROAMING_DIR = 프로필\phoenix\roaming  (마지막 로그인 계정, 설정)
@@ -75,7 +75,8 @@ $State       = @{ Notice = (New-Object 'System.Collections.Generic.List[object]'
 #      --multi-instance        이미 켜진 디코에 넘기지 않고 따로 켜기
 #      --secrets file          로그인 정보를 Windows 공용 저장소(계정 ID별로 모든 디코가 같이 씀) 대신
 #                              프로필 폴더에 암호화해서 저장. 한 프로필에서 로그아웃해도 다른 디코가 영향을 안 받아요
-$PhxMainData = Join-Path $env:LOCALAPPDATA 'Discord-PhoenixData'
+$PhxMainDataNew = Join-Path $DiscordDir 'phoenix'
+$PhxMainDataOld = Join-Path $env:LOCALAPPDATA 'Discord-PhoenixData'
 $PhxMainRoam = Join-Path $MainDataDir 'phoenix'
 $PhxSettings = Join-Path $DiscordDir 'launcher_settings.toml'
 $PhxState    = Join-Path (Join-Path $DiscordDir 'install-state') 'phoenix.toml'
@@ -338,6 +339,13 @@ function Get-NaturalKey([string]$Name) {
     return [regex]::Replace($Name.ToLowerInvariant(), '\d+', { param($m) $m.Value.PadLeft(12, '0') })
 }
 
+# 기본 디스코드의 Phoenix 데이터 폴더: 새 위치(%LOCALAPPDATA%\Discord\phoenix)가 우선, 아직 이전 전이면 옛 위치
+function Get-PhoenixMainData {
+    if (Test-Path -LiteralPath $PhxMainDataNew) { return $PhxMainDataNew }
+    if (Test-Path -LiteralPath $PhxMainDataOld) { return $PhxMainDataOld }
+    return $PhxMainDataNew
+}
+
 # 0번 = 기본 디스코드, 1번부터 = 프로필 폴더 안의 폴더들 (이름순, sub2 < sub10)
 #  Dir     = 프로필 폴더 (용량, 폴더 열기 기준. 기본 디스코드는 지금 쓰는 클라이언트의 데이터 폴더)
 #  DataDir = 클래식(Electron) 디코 데이터,  PhxData / PhxRoam = Phoenix 데이터 / 계정 목록과 설정
@@ -345,17 +353,18 @@ function Get-NaturalKey([string]$Name) {
 #  기본 디스코드는 디스코드 자체 설정(디코 설정 > Phoenix)을 따라가요
 function Get-Profiles {
     $mi = Read-Info $MainInfo
+    $phxMain = Get-PhoenixMainData
     $mainDir = $MainDataDir
-    if ($State.Phoenix) { $mainDir = $PhxMainData }
+    if ($State.Phoenix) { $mainDir = $phxMain }
     [pscustomobject]@{
         Key = $MainKey; Name = '기본 디스코드'; IsMain = $true
         Dir = $mainDir; DataDir = $MainDataDir
-        PhxData = $PhxMainData; PhxRoam = $PhxMainRoam
+        PhxData = $phxMain; PhxRoam = $PhxMainRoam
         Client = ''; UsePhoenix = [bool]$State.Phoenix
         Memo = $mi.Memo; Group = ($mi.Group -ne $false)
-        HasData = ((Test-Path -LiteralPath $MainDataDir) -or (Test-Path -LiteralPath $PhxMainData))
-        PhxNew = -not (Test-Path -LiteralPath $PhxMainData); ElNew = -not (Test-Path -LiteralPath $MainDataDir)
-        Created = $null; LastUsed = (Get-LastUsedAny $MainDataDir $PhxMainData)
+        HasData = ((Test-Path -LiteralPath $MainDataDir) -or (Test-Path -LiteralPath $phxMain))
+        PhxNew = -not (Test-Path -LiteralPath $phxMain); ElNew = -not (Test-Path -LiteralPath $MainDataDir)
+        Created = $null; LastUsed = (Get-LastUsedAny $MainDataDir $phxMain)
     }
     if (-not (Test-Path -LiteralPath $ProfileRoot)) { return }
     # 이름순, 예전 prof_ 폴더는 맨 뒤
@@ -576,16 +585,22 @@ function Get-RunningMap {
     return (ConvertTo-RunningMap $procs)
 }
 
+# Windows PowerShell 5.1 은 함수가 약 50회 이상 호출되어 JIT 컴파일되면
+# 상위 예외(IOException) 앞에 하위 예외(FileNotFoundException 등) catch 를 여러 개 둘 때
+# IOException 이 잘못된 catch 로 분기하는 버그가 있어요. 그래서 단일 catch 안에서 직접 판별해요.
 function Test-FileLocked([string]$Path) {
     if (-not (Test-Path -LiteralPath $Path)) { return $false }
     try {
         $fs = [IO.File]::Open($Path, [IO.FileMode]::Open, [IO.FileAccess]::Read, [IO.FileShare]::None)
         $fs.Close()
-    } catch [System.IO.FileNotFoundException] {
-    } catch [System.IO.DirectoryNotFoundException] {
-    } catch [System.IO.IOException] {
-        return $true
-    } catch { }
+    } catch {
+        $ex = $_.Exception
+        if ($ex -is [System.Management.Automation.MethodInvocationException] -and $null -ne $ex.InnerException) {
+            $ex = $ex.InnerException
+        }
+        if ($ex -is [System.IO.FileNotFoundException] -or $ex -is [System.IO.DirectoryNotFoundException]) { return $false }
+        if ($ex -is [System.IO.IOException]) { return $true }
+    }
     return $false
 }
 
@@ -595,6 +610,11 @@ function Test-DataLocked($P) {
     if ($P.PhxData) {
         # 고른 클라이언트와 다른 쪽으로 켜져 있을 수도 있어서 둘 다 봐요
         if (Test-FileLocked (Join-Path $P.PhxData $PhxLockRel)) { return $true }
+    }
+    if ($P.IsMain) {
+        foreach ($d in @($PhxMainDataNew, $PhxMainDataOld)) {
+            if ($d -ne $P.PhxData -and (Test-FileLocked (Join-Path $d $PhxLockRel))) { return $true }
+        }
     }
     foreach ($base in @($P.DataDir, $P.Dir)) {
         if (Test-FileLocked (Join-Path (Join-Path (Join-Path $base 'Local Storage') 'leveldb') 'LOCK')) { return $true }
@@ -1559,7 +1579,7 @@ function Show-HelpFaq {
     Write-HelpTitle '경로 정보'
     Show-Field '실행기 파일' $SelfPath
     Show-Field '디스코드' ($DiscordDir + '  (' + (Get-EngineText) + ', ' + (Get-DiscordVersionText) + ')')
-    if ($State.Phoenix) { Show-Field '기본 디코' $PhxMainData } else { Show-Field '기본 디코' $MainDataDir }
+    if ($State.Phoenix) { Show-Field '기본 디코' (Get-PhoenixMainData) } else { Show-Field '기본 디코' $MainDataDir }
     Show-Field '프로필 폴더' $ProfileRoot
     Show-Field 'PowerShell' ([string]$PSVersionTable.PSVersion)
 }
@@ -1754,7 +1774,7 @@ function Show-Menu($Profiles, $All, $Map) {
     Out-Line ('  ' + ('=' * ($fixedW + $memoWidth))) 'DarkGray'
     Show-PathRow '디스코드 경로' $DiscordDir ('(' + (Get-DiscordVersionText) + ')')
     Show-PathRow '프로필 폴더' $ProfileRoot ''
-    if ($State.Phoenix) { Show-PathRow '기본 데이터' $PhxMainData '' } else { Show-PathRow '기본 데이터' $MainDataDir '' }
+    if ($State.Phoenix) { Show-PathRow '기본 데이터' (Get-PhoenixMainData) '' } else { Show-PathRow '기본 데이터' $MainDataDir '' }
     if ($null -eq $Map) { Out-Line '  (디코 프로세스 정보를 읽지 못해서 켜짐/꺼짐이 정확하지 않을 수 있어요)' 'DarkYellow' }
     if ($State.InTemp) { Out-Line '  압축 파일 안에서 바로 실행했어요. 압축을 풀고 실행해야 바로 가기를 만들 수 있어요.' 'Yellow' }
     Out-Line ''
